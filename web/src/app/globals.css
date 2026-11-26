@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: light;
   --paper: #f4f0e6;
   --surface: #fbf8f1;
   --ink: #1d1b16;
@@ -13,6 +14,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --paper: #15140f;
     --surface: #1c1a14;
     --ink: #eee9dc;
@@ -25,6 +27,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --paper: #15140f;
   --surface: #1c1a14;
   --ink: #eee9dc;

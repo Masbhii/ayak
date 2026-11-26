@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Spinner from "@/animata/progress/spinner";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
 import type {
@@ -79,6 +79,11 @@ export function SummaryTables({
   error,
   onNext,
 }: SummaryTablesProps) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
   const [numSort, setNumSort] = useState<{
     key: keyof NumericSummary;
     dir: SortDir;
@@ -117,8 +122,10 @@ export function SummaryTables({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-4">
         <div className="space-y-1">
           <h2
+            ref={headingRef}
             id="heading-ringkasan"
-            className="font-display text-2xl font-medium text-ink"
+            tabIndex={-1}
+            className="font-display text-2xl font-medium text-ink focus:outline-none"
           >
             4. Ringkasan
           </h2>

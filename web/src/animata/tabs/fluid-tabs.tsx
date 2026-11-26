@@ -1,6 +1,6 @@
 "use client";
 
-import { motion } from "motion/react";
+import { MotionConfig, motion } from "motion/react";
 import {
   Children,
   type ComponentProps,
@@ -125,11 +125,13 @@ function FluidTabsRoot({
   );
 
   return (
-    <FluidTabsContext.Provider value={rootContext}>
-      <div className={cn("flex w-full max-w-md items-center", className)}>
-        {children}
-      </div>
-    </FluidTabsContext.Provider>
+    <MotionConfig reducedMotion="user">
+      <FluidTabsContext.Provider value={rootContext}>
+        <div className={cn("flex w-full max-w-md items-center", className)}>
+          {children}
+        </div>
+      </FluidTabsContext.Provider>
+    </MotionConfig>
   );
 }
 
@@ -160,7 +162,6 @@ function FluidTabsList({
     >
       <div
         role="tablist"
-        tabIndex={0}
         onFocusCapture={(event: FocusEvent<HTMLElement>) => {
           onFocusCapture?.(event);
           handleTabListFocusCapture(event, activeIndex, setFocusedIndex);

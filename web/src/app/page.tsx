@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import { useCallback, useRef, useState } from "react";
 import MaskRevealUp from "@/animata/text/mask-reveal-up";
 import { ImpactBar } from "@/components/ayak/ImpactBar";
@@ -8,10 +9,6 @@ import { SessionExpiredBanner } from "@/components/ayak/SessionExpiredBanner";
 import { type StepId, StepRail } from "@/components/ayak/StepRail";
 import { ThemeToggle } from "@/components/ayak/ThemeToggle";
 import { WarmupBanner } from "@/components/ayak/WarmupBanner";
-import { ChartExplorer } from "@/features/chart/ChartExplorer";
-import { CleaningPanel } from "@/features/clean/CleaningPanel";
-import { InspectPanel } from "@/features/inspect/InspectPanel";
-import { SummaryTables } from "@/features/summary/SummaryTables";
 import { UploadZone } from "@/features/upload/UploadZone";
 import {
   type CleaningReport,
@@ -26,6 +23,30 @@ import {
   warmUp,
 } from "@/lib/api";
 import type { ApiError } from "@/lib/errors";
+
+const StepSkeleton = () => (
+  <div className="space-y-4">
+    <div className="h-10 w-48 animate-pulse rounded-[4px] bg-rule motion-reduce:animate-none" />
+    <div className="h-64 animate-pulse rounded-[4px] border border-rule bg-surface motion-reduce:animate-none" />
+  </div>
+);
+
+const InspectPanel = dynamic(
+  () => import("@/features/inspect/InspectPanel").then((m) => m.InspectPanel),
+  { loading: StepSkeleton },
+);
+const CleaningPanel = dynamic(
+  () => import("@/features/clean/CleaningPanel").then((m) => m.CleaningPanel),
+  { loading: StepSkeleton },
+);
+const SummaryTables = dynamic(
+  () => import("@/features/summary/SummaryTables").then((m) => m.SummaryTables),
+  { loading: StepSkeleton },
+);
+const ChartExplorer = dynamic(
+  () => import("@/features/chart/ChartExplorer").then((m) => m.ChartExplorer),
+  { loading: StepSkeleton },
+);
 
 export default function HomePage() {
   const [step, setStep] = useState<StepId>("berkas");
@@ -163,6 +184,8 @@ export default function HomePage() {
 
   const handleCleaningChange = async (next: DatasetMeta["cleaning"]) => {
     if (!dataset) return;
+    const prevCleaning = dataset.cleaning;
+    setDataset((prev) => (prev ? { ...prev, cleaning: next } : prev));
     setIsUpdatingClean(true);
     setCleanError(null);
     try {
@@ -172,6 +195,7 @@ export default function HomePage() {
       setCleaningReport(res.report);
       setCompleted((prev) => new Set([...prev, "bersihkan"]));
     } catch (err) {
+      setDataset((prev) => (prev ? { ...prev, cleaning: prevCleaning } : prev));
       if (!markExpiredIfNotFound(err)) setCleanError(err as ApiError);
     } finally {
       setIsUpdatingClean(false);

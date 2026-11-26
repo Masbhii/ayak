@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import GaugeChart from "@/animata/graphs/gauge-chart";
 import Counter from "@/animata/text/counter";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
@@ -34,7 +34,12 @@ export function InspectPanel({
   onNext,
 }: InspectPanelProps) {
   const chipsRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   useStaggerIn(chipsRef, ".stat-chip", dataset.datasetId);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   const sepLabel =
     dataset.delimiter === "\t"
@@ -48,6 +53,7 @@ export function InspectPanel({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-4">
         <div className="space-y-1">
           <h2
+            ref={headingRef}
             id="heading-periksa"
             tabIndex={-1}
             className="font-display text-2xl font-medium text-ink focus:outline-none"

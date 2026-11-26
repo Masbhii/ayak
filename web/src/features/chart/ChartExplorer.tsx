@@ -65,6 +65,11 @@ export function ChartExplorer({
     [dataset.columns],
   );
 
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
   const [chartType, setChartType] = useState<"histogram" | "bar" | "line">(
     "histogram",
   );
@@ -134,7 +139,7 @@ export function ChartExplorer({
     enabled: Boolean(requestBody),
   });
 
-  const chartBoxRef = useRef<HTMLDivElement>(null);
+  const chartBoxRef = useRef<HTMLElement>(null);
   useAnimeScope(chartBoxRef, () => {
     if (!spec) return;
     animate(chartBoxRef.current as HTMLElement, {
@@ -154,8 +159,10 @@ export function ChartExplorer({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-4">
         <div className="space-y-1">
           <h2
+            ref={headingRef}
             id="heading-grafik"
-            className="font-display text-2xl font-medium text-ink"
+            tabIndex={-1}
+            className="font-display text-2xl font-medium text-ink focus:outline-none"
           >
             5. Grafik
           </h2>
@@ -337,7 +344,7 @@ export function ChartExplorer({
       ) : null}
 
       {spec ? (
-        <div
+        <figure
           ref={chartBoxRef}
           className="space-y-3 rounded-[4px] border border-rule bg-surface p-4"
         >
@@ -347,14 +354,14 @@ export function ChartExplorer({
             <LazyChartCanvas spec={spec} ariaLabel={ariaLabel} />
           )}
 
-          <p aria-live="polite" className="text-xs text-ink-2">
+          <figcaption aria-live="polite" className="text-xs text-ink-2">
             <span className="num">{formatInt(spec.rowsUsed)}</span> baris
             digunakan.
             {spec.type === "bar" && spec.hiddenCategories > 0
               ? ` Menampilkan ${formatInt(spec.labels.length)} kategori teratas; ${formatInt(spec.hiddenCategories)} kategori lainnya tidak ditampilkan.`
               : null}
-          </p>
-        </div>
+          </figcaption>
+        </figure>
       ) : null}
     </section>
   );

@@ -7,6 +7,7 @@ import { type RefObject, useEffect, useRef, useState } from "react";
 export function useMotionAllowed(): boolean {
   const [allowed, setAllowed] = useState(false);
   useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
     const update = () => setAllowed(!mq.matches);
     update();

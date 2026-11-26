@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useRef } from "react";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
 import { summarizeReport } from "@/components/ayak/ImpactBar";
 import type {
@@ -32,6 +33,11 @@ export function CleaningPanel({
   onChange,
   onNext,
 }: CleaningPanelProps) {
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
+
   const isDirty =
     options.dropEmptyColumns ||
     options.dropDuplicates ||
@@ -42,8 +48,10 @@ export function CleaningPanel({
       <div className="flex flex-wrap items-end justify-between gap-4 border-b border-rule pb-4">
         <div className="space-y-1">
           <h2
+            ref={headingRef}
             id="heading-bersihkan"
-            className="font-display text-2xl font-medium text-ink"
+            tabIndex={-1}
+            className="font-display text-2xl font-medium text-ink focus:outline-none"
           >
             3. Bersihkan
           </h2>
