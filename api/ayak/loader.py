@@ -155,42 +155,101 @@ def parse_number(text: str, decimal: str) -> float | None:
     return sign * float(f"{int_part or '0'}.{frac or '0'}")
 
 
+_LEADING_ZERO = re.compile(r"[+-]?0\d+")
+_NON3_DECIMAL = re.compile(r"\.(?:\d{1,2}|\d{4,})$")
+
+
+def _probe_len(n: int) -> int:
+    return min(n, int(n * (1 - TYPE_THRESHOLD)) + 500)
+
+
+def _has_leading_zero_id(non_null: pd.Series) -> bool:
+    cand = non_null[non_null.str.startswith(("0", "+0", "-0"))]
+    return bool(not cand.empty and cand.str.fullmatch(_LEADING_ZERO).any())
+
+
 def try_numeric(s: pd.Series, default_decimal: str) -> tuple[pd.Series, dict[str, Any]] | None:
-    vals = s.dropna().tolist()
-    if not vals or any(re.fullmatch(r"[+-]?0\d+", v) for v in vals):  # IDs like 00123 stay text
+    non_null = s.dropna()
+    n = len(non_null)
+    if n == 0:
         return None
+    if n > 2000:
+        head = non_null.iloc[: _probe_len(n)].tolist()
+        bad_head = sum(1 for v in head if _clean_number_text(v) is None)
+        if (n - bad_head) / n < TYPE_THRESHOLD:
+            return None
+    if _has_leading_zero_id(non_null):  # IDs like 00123 stay text
+        return None
+    if non_null.str.isdigit().all():
+        parsed = pd.to_numeric(s, errors="coerce").astype("float64")
+        coerced = int(n - parsed.notna().sum())
+        return parsed, {"decimal": default_decimal, "ambiguous": False, "coerced": coerced}
+
+    # Fast path for plain decimal floats without currency/thousands/scientific notation
+    if not (
+        non_null.str.contains(",", regex=False).any()
+        or non_null.str.contains("e", case=False, regex=False).any()
+        or non_null.str.contains("_", regex=False).any()
+    ):
+        cand_parsed = pd.to_numeric(s, errors="coerce").astype("float64")
+        if int(cand_parsed.notna().sum()) == n and not cand_parsed.isin([float("inf"), float("-inf")]).any():
+            dotted = non_null[non_null.str.contains(".", regex=False)]
+            if dotted.empty:
+                decimal, ambiguous = default_decimal, False
+            elif dotted.str.contains(_NON3_DECIMAL, regex=True).any():
+                decimal, ambiguous = ".", False
+            else:
+                decimal, ambiguous = default_decimal, True
+            if decimal == ".":
+                return cand_parsed, {"decimal": decimal, "ambiguous": ambiguous, "coerced": 0}
+
+    vals = non_null.tolist()
     cleaned = [c for c in (_clean_number_text(v) for v in vals) if c is not None]
-    if len(cleaned) / len(vals) < TYPE_THRESHOLD:
+    if len(cleaned) / n < TYPE_THRESHOLD:
         return None
     decimal, ambiguous = infer_decimal(cleaned, default_decimal)
     parsed = pd.to_numeric(
         s.astype(object).map(lambda v: None if pd.isna(v) else parse_number(v, decimal)),
         errors="coerce",
     ).astype("float64")
-    coerced = int(s.notna().sum() - parsed.notna().sum())
-    if coerced / len(vals) > 1 - TYPE_THRESHOLD:
+    coerced = int(n - parsed.notna().sum())
+    if coerced / n > 1 - TYPE_THRESHOLD:
         return None
     return parsed, {"decimal": decimal, "ambiguous": ambiguous, "coerced": coerced}
 
 
 # ---------- dates ----------
+def _try_parse_date_format(vals: pd.Series, fmt: str) -> pd.Series | None:
+    n = len(vals)
+    if n > 2000:
+        probe = pd.to_datetime(vals.iloc[: _probe_len(n)], format=fmt, errors="coerce")
+        if (n - int(probe.isna().sum())) / n < TYPE_THRESHOLD:
+            return None
+    parsed = pd.to_datetime(vals, format=fmt, errors="coerce")
+    if parsed.notna().mean() >= TYPE_THRESHOLD:
+        return parsed
+    return None
+
+
 def try_datetime(s: pd.Series, day_first: bool | None = None) -> tuple[pd.Series, dict[str, Any]] | None:
     vals = s.dropna()
     if vals.empty:
         return None
-    iso = pd.to_datetime(vals, format="ISO8601", errors="coerce")
-    if iso.notna().mean() >= TYPE_THRESHOLD:
-        out = pd.to_datetime(s, format="ISO8601", errors="coerce")
+    iso = _try_parse_date_format(vals, "ISO8601")
+    if iso is not None:
+        out = pd.Series(pd.NaT, index=s.index, dtype=iso.dtype)
+        out.loc[vals.index] = iso
         return out, {
             "format": "iso",
             "ambiguous": False,
-            "coerced": int(s.notna().sum() - out.notna().sum()),
+            "coerced": int(len(vals) - iso.notna().sum()),
         }
-    ok = [
-        f
-        for f in DATE_FORMATS
-        if pd.to_datetime(vals, format=f, errors="coerce").notna().mean() >= TYPE_THRESHOLD
-    ]
+    parsed_by_fmt: dict[str, pd.Series] = {}
+    for f in DATE_FORMATS:
+        p = _try_parse_date_format(vals, f)
+        if p is not None:
+            parsed_by_fmt[f] = p
+    ok = list(parsed_by_fmt)
     if not ok:
         return None
     day = [f for f in ok if f.startswith("%d")]
@@ -204,11 +263,13 @@ def try_datetime(s: pd.Series, day_first: bool | None = None) -> tuple[pd.Series
         fmt, ambiguous = day[0], True  # Indonesian default: day first, but tell the user
     else:
         fmt = ok[0]
-    out = pd.to_datetime(s, format=fmt, errors="coerce")
+    chosen = parsed_by_fmt[fmt]
+    out = pd.Series(pd.NaT, index=s.index, dtype=chosen.dtype)
+    out.loc[vals.index] = chosen
     return out, {
         "format": fmt,
         "ambiguous": ambiguous,
-        "coerced": int(s.notna().sum() - out.notna().sum()),
+        "coerced": int(len(vals) - chosen.notna().sum()),
     }
 
 
