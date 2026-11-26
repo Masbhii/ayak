@@ -1,12 +1,205 @@
 "use client";
 
-import { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { useCallback, useRef, useState } from "react";
 import MaskRevealUp from "@/animata/text/mask-reveal-up";
+import { ImpactBar } from "@/components/ayak/ImpactBar";
+import { SessionExpiredBanner } from "@/components/ayak/SessionExpiredBanner";
 import { type StepId, StepRail } from "@/components/ayak/StepRail";
 import { ThemeToggle } from "@/components/ayak/ThemeToggle";
+import { WarmupBanner } from "@/components/ayak/WarmupBanner";
+import { ChartExplorer } from "@/features/chart/ChartExplorer";
+import { CleaningPanel } from "@/features/clean/CleaningPanel";
+import { InspectPanel } from "@/features/inspect/InspectPanel";
+import { SummaryTables } from "@/features/summary/SummaryTables";
+import { UploadZone } from "@/features/upload/UploadZone";
+import {
+  type CleaningReport,
+  type ColType,
+  createSampleDataset,
+  type DatasetMeta,
+  getDataset,
+  getSummary,
+  overrideTypes,
+  updateCleaning,
+  uploadDataset,
+  warmUp,
+} from "@/lib/api";
+import type { ApiError } from "@/lib/errors";
 
 export default function HomePage() {
   const [step, setStep] = useState<StepId>("berkas");
+  const [dataset, setDataset] = useState<DatasetMeta | null>(null);
+  const [retainedFile, setRetainedFile] = useState<File | null>(null);
+  const [cleaningReport, setCleaningReport] = useState<CleaningReport | null>(
+    null,
+  );
+  const [completed, setCompleted] = useState<Set<StepId>>(new Set());
+
+  const [isUploading, setIsUploading] = useState(false);
+  const [isWarming, setIsWarming] = useState(false);
+  const [uploadError, setUploadError] = useState<ApiError | null>(null);
+
+  const [isUpdatingTypes, setIsUpdatingTypes] = useState(false);
+  const [typeError, setTypeError] = useState<ApiError | null>(null);
+
+  const [isUpdatingClean, setIsUpdatingClean] = useState(false);
+  const [cleanError, setCleanError] = useState<ApiError | null>(null);
+
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const inspectRef = useRef<HTMLDivElement>(null);
+
+  const handleLoaded = useCallback((meta: DatasetMeta, file: File | null) => {
+    setDataset(meta);
+    setRetainedFile(file);
+    setCleaningReport(null);
+    setSessionExpired(false);
+    setUploadError(null);
+    setTypeError(null);
+    setCleanError(null);
+    setCompleted(new Set(["berkas"]));
+    setStep("periksa");
+    requestAnimationFrame(() => {
+      const heading = document.getElementById("heading-periksa");
+      heading?.focus();
+      inspectRef.current?.scrollIntoView({
+        behavior: "smooth",
+        block: "start",
+      });
+    });
+  }, []);
+
+  const runWithWarmup = useCallback(
+    async <T,>(fn: () => Promise<T>): Promise<T> => {
+      try {
+        return await fn();
+      } catch (err) {
+        if ((err as { code?: string }).code === "NETWORK_ERROR") {
+          await warmUp(() => setIsWarming(true));
+          setIsWarming(false);
+          return await fn();
+        }
+        throw err;
+      }
+    },
+    [],
+  );
+
+  const handleUploadFile = async (file: File) => {
+    setIsUploading(true);
+    setUploadError(null);
+    try {
+      const meta = await runWithWarmup(() => uploadDataset(file));
+      handleLoaded(meta, file);
+    } catch (err) {
+      setIsWarming(false);
+      setUploadError(err as ApiError);
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleUseSample = async () => {
+    setIsUploading(true);
+    setUploadError(null);
+    try {
+      const meta = await runWithWarmup(() => createSampleDataset());
+      handleLoaded(meta, null);
+    } catch (err) {
+      setIsWarming(false);
+      setUploadError(err as ApiError);
+    } finally {
+      setIsUploading(false);
+    }
+  };
+
+  const handleReupload = async () => {
+    if (retainedFile) {
+      await handleUploadFile(retainedFile);
+    } else if (dataset?.source === "sample") {
+      await handleUseSample();
+    }
+  };
+
+  const markExpiredIfNotFound = useCallback((err: unknown): boolean => {
+    if ((err as { code?: string }).code === "DATASET_NOT_FOUND") {
+      setSessionExpired(true);
+      return true;
+    }
+    return false;
+  }, []);
+
+  const handleOverrideType = async (column: string, nextType: ColType) => {
+    if (!dataset) return;
+    setIsUpdatingTypes(true);
+    setTypeError(null);
+    try {
+      const updated = await overrideTypes(dataset.datasetId, {
+        overrides: { [column]: nextType },
+      });
+      setDataset(updated);
+    } catch (err) {
+      if (!markExpiredIfNotFound(err)) setTypeError(err as ApiError);
+    } finally {
+      setIsUpdatingTypes(false);
+    }
+  };
+
+  const handleFlipDayFirst = async () => {
+    if (!dataset) return;
+    setIsUpdatingTypes(true);
+    setTypeError(null);
+    try {
+      const updated = await overrideTypes(dataset.datasetId, {
+        dayFirst: false,
+      });
+      setDataset(updated);
+    } catch (err) {
+      if (!markExpiredIfNotFound(err)) setTypeError(err as ApiError);
+    } finally {
+      setIsUpdatingTypes(false);
+    }
+  };
+
+  const handleCleaningChange = async (next: DatasetMeta["cleaning"]) => {
+    if (!dataset) return;
+    setIsUpdatingClean(true);
+    setCleanError(null);
+    try {
+      const res = await updateCleaning(dataset.datasetId, next);
+      const refreshed = await getDataset(dataset.datasetId);
+      setDataset(refreshed);
+      setCleaningReport(res.report);
+      setCompleted((prev) => new Set([...prev, "bersihkan"]));
+    } catch (err) {
+      if (!markExpiredIfNotFound(err)) setCleanError(err as ApiError);
+    } finally {
+      setIsUpdatingClean(false);
+    }
+  };
+
+  const cleaningKey = dataset
+    ? `${dataset.cleaning.dropEmptyColumns}-${dataset.cleaning.dropDuplicates}-${dataset.cleaning.missing}-${dataset.columns.map((c) => `${c.name}:${c.type}`).join(",")}`
+    : "";
+
+  const summaryQuery = useQuery({
+    queryKey: ["summary", dataset?.datasetId, cleaningKey],
+    queryFn: async () => {
+      if (!dataset) throw new Error("No dataset");
+      try {
+        return await getSummary(dataset.datasetId);
+      } catch (err) {
+        markExpiredIfNotFound(err);
+        throw err;
+      }
+    },
+    enabled: Boolean(dataset) && (step === "ringkasan" || step === "grafik"),
+  });
+
+  const goTo = (target: StepId) => {
+    setCompleted((prev) => new Set([...prev, step]));
+    setStep(target);
+  };
 
   return (
     <div className="mx-auto flex min-h-screen max-w-[1320px] flex-col px-4 sm:px-6 lg:px-8">
@@ -22,23 +215,94 @@ export default function HomePage() {
         <ThemeToggle />
       </header>
 
+      {dataset ? (
+        <ImpactBar
+          filename={dataset.filename}
+          originalRows={dataset.rowsOriginal}
+          originalCols={dataset.columns.length}
+          view={dataset.view}
+          report={cleaningReport}
+        />
+      ) : null}
+
       <div className="flex flex-1 flex-col gap-8 py-8 lg:flex-row lg:gap-12">
         <StepRail
           current={step}
-          completed={new Set()}
-          hasDataset={false}
+          completed={completed}
+          hasDataset={Boolean(dataset)}
           onSelect={setStep}
         />
 
-        <main className="min-w-0 flex-1">
-          <section className="max-w-[72ch] space-y-3 border-b border-rule pb-6">
-            <h1 className="font-display text-3xl font-medium tracking-tight text-ink sm:text-4xl">
-              <MaskRevealUp text="Ayak" />
-            </h1>
-            <p className="text-base text-ink-2">
-              Saring data mentah, lihat bentuknya.
-            </p>
-          </section>
+        <main className="min-w-0 flex-1 space-y-6">
+          {step === "berkas" && !dataset ? (
+            <section className="max-w-[72ch] space-y-2 border-b border-rule pb-5">
+              <h1 className="font-display text-3xl font-medium tracking-tight text-ink sm:text-4xl">
+                <MaskRevealUp text="Ayak" />
+              </h1>
+              <p className="text-base text-ink-2">
+                Saring data mentah, lihat bentuknya.
+              </p>
+            </section>
+          ) : null}
+
+          <WarmupBanner visible={isWarming} />
+
+          <SessionExpiredBanner
+            visible={sessionExpired}
+            canReupload={Boolean(retainedFile || dataset?.source === "sample")}
+            isLoading={isUploading}
+            onReupload={handleReupload}
+          />
+
+          {step === "berkas" ? (
+            <UploadZone
+              isUploading={isUploading}
+              error={uploadError}
+              onSelectFile={handleUploadFile}
+              onUseSample={handleUseSample}
+            />
+          ) : null}
+
+          {dataset && step === "periksa" ? (
+            <div ref={inspectRef}>
+              <InspectPanel
+                dataset={dataset}
+                isUpdating={isUpdatingTypes}
+                error={typeError}
+                onOverrideType={handleOverrideType}
+                onFlipDayFirst={handleFlipDayFirst}
+                onNext={() => goTo("bersihkan")}
+              />
+            </div>
+          ) : null}
+
+          {dataset && step === "bersihkan" ? (
+            <CleaningPanel
+              options={dataset.cleaning}
+              report={cleaningReport}
+              isUpdating={isUpdatingClean}
+              error={cleanError}
+              onChange={handleCleaningChange}
+              onNext={() => goTo("ringkasan")}
+            />
+          ) : null}
+
+          {dataset && step === "ringkasan" ? (
+            <SummaryTables
+              summary={summaryQuery.data}
+              isLoading={summaryQuery.isLoading}
+              error={summaryQuery.error as ApiError | null}
+              onNext={() => goTo("grafik")}
+            />
+          ) : null}
+
+          {dataset && step === "grafik" ? (
+            <ChartExplorer
+              dataset={dataset}
+              cleaningKey={cleaningKey}
+              onSessionExpired={() => setSessionExpired(true)}
+            />
+          ) : null}
         </main>
       </div>
 
