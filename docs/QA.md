@@ -91,3 +91,19 @@ Checklist verification:
 - **API (`uv run pytest -q`):** 58 passed (unit, fuzz 200 inputs, cleaner/analyzer/store thread-safety, sample dataset, FastAPI integration).
 - **Web unit/component (`pnpm test`):** 8 files, 15 passed (`UploadZone`, `ImpactBar`, `ChartExplorer`, `ErrorNotice`, `motion`, `api`, `figure`, `smoke`).
 - **Web E2E (`pnpm test:e2e`):** 1 passed (`e2e/smoke.spec.ts`: load sample -> apply deduplication -> verify summary tables -> render histogram, bar, line charts -> toggle accessible table).
+
+## 7. API Smoke Script Verification (`scripts/smoke.py`)
+
+Verified locally against `uvicorn ayak.main:app --host 127.0.0.1 --port 8000` with CORS origin `http://localhost:3000` (production run pending Render/Vercel deploy):
+
+```text
+[PASS] GET /health -> {'status': 'ok', 'version': '1.0.0'}
+[PASS] POST /datasets/sample -> id=a101b99c... rows=1215 cols=4
+[PASS] PUT /cleaning -> 1215 -> 1198 rows (duplicatesRemoved=17)
+[PASS] GET /summary -> numeric=1 categorical=2 datetime=1
+[PASS] POST /chart (histogram) -> bins=29 rowsUsed=1198
+[PASS] POST /chart (bar) -> labels=10 rowsUsed=1198
+[PASS] POST /chart (line) -> points=24 rowsUsed=1198
+[PASS] DELETE /datasets/a101b99c... -> 204
+All smoke checks passed in 0.35s.
+```

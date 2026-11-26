@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: ayak-api
+    runtime: docker
+    rootDir: api
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: WEB_ORIGIN
+        sync: false
