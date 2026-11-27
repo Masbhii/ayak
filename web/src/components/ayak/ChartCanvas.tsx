@@ -21,10 +21,26 @@ interface ChartCanvasProps {
   spec: ChartSpec;
   ariaLabel: string;
   className?: string;
+  onBarClick?: (label: string) => void;
 }
 
-export function ChartCanvas({ spec, ariaLabel, className }: ChartCanvasProps) {
+type PlotlyDivElement = HTMLDivElement & {
+  on?: (
+    event: string,
+    handler: (ev: { points?: Array<{ y?: unknown; x?: unknown }> }) => void,
+  ) => void;
+  removeAllListeners?: (event: string) => void;
+};
+
+export function ChartCanvas({
+  spec,
+  ariaLabel,
+  className,
+  onBarClick,
+}: ChartCanvasProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const onBarClickRef = useRef(onBarClick);
+  onBarClickRef.current = onBarClick;
 
   useEffect(() => {
     const el = containerRef.current;
@@ -47,6 +63,18 @@ export function ChartCanvas({ spec, ariaLabel, className }: ChartCanvasProps) {
       if (disposed) return;
       const fig = toFigure(spec, readTokens());
       await plotlyRef.react(el, fig.data, fig.layout, fig.config);
+      const plotEl = el as PlotlyDivElement;
+      if (plotEl.removeAllListeners) {
+        plotEl.removeAllListeners("plotly_click");
+      }
+      if (spec.type === "bar" && plotEl.on && onBarClickRef.current) {
+        plotEl.on("plotly_click", (ev) => {
+          const rawLabel = ev.points?.[0]?.y;
+          if (rawLabel !== undefined && rawLabel !== null) {
+            onBarClickRef.current?.(String(rawLabel));
+          }
+        });
+      }
     };
 
     void renderPlot();

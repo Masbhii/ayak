@@ -23,6 +23,7 @@ export function FilterPanel({
   const [selectedCol, setSelectedCol] = useState<string>(
     columns[0]?.name ?? "",
   );
+  const [catMode, setCatMode] = useState<"include" | "exclude">("include");
   const activeCol = columns.find((c) => c.name === selectedCol) ?? columns[0];
 
   const { data: colValues, isLoading } = useQuery({
@@ -45,24 +46,30 @@ export function FilterPanel({
 
   const hasActiveFilters =
     Object.keys(filters.categorical ?? {}).length > 0 ||
+    Object.keys(filters.categoricalExclude ?? {}).length > 0 ||
     Object.keys(filters.date ?? {}).length > 0 ||
     Object.keys(filters.numeric ?? {}).length > 0;
 
-  const toggleCatValue = (col: string, val: string) => {
-    const current = filters.categorical?.[col] ?? [];
+  const toggleCatValue = (
+    col: string,
+    val: string,
+    mode: "include" | "exclude" = catMode,
+  ) => {
+    const bucket = mode === "include" ? "categorical" : "categoricalExclude";
+    const current = filters[bucket]?.[col] ?? [];
     const exists = current.includes(val);
     const nextList = exists
       ? current.filter((v) => v !== val)
       : [...current, val];
-    const nextCat = { ...(filters.categorical ?? {}) };
+    const nextMap = { ...(filters[bucket] ?? {}) };
     if (nextList.length === 0) {
-      delete nextCat[col];
+      delete nextMap[col];
     } else {
-      nextCat[col] = nextList;
+      nextMap[col] = nextList;
     }
     onChange({
       ...filters,
-      categorical: Object.keys(nextCat).length ? nextCat : undefined,
+      [bucket]: Object.keys(nextMap).length ? nextMap : undefined,
     });
   };
 
@@ -100,10 +107,13 @@ export function FilterPanel({
     });
   };
 
+  const isCatCol =
+    activeCol.type === "categorical" || activeCol.type === "text";
+
   return (
     <div className="space-y-3 rounded-[4px] border border-rule bg-surface p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <label
             htmlFor="filter-col"
             className="text-xs font-medium uppercase tracking-wide text-ink-2"
@@ -122,6 +132,36 @@ export function FilterPanel({
               </option>
             ))}
           </select>
+
+          {isCatCol ? (
+            <fieldset
+              aria-label="Mode filter kategori"
+              className="inline-flex rounded-[4px] border border-ink-2 bg-paper p-0.5 text-[11px]"
+            >
+              <button
+                type="button"
+                onClick={() => setCatMode("include")}
+                className={`rounded-[3px] px-2 py-0.5 font-medium transition-colors ${
+                  catMode === "include"
+                    ? "bg-accent text-accent-ink"
+                    : "text-ink-2 hover:text-ink"
+                }`}
+              >
+                Adalah (is)
+              </button>
+              <button
+                type="button"
+                onClick={() => setCatMode("exclude")}
+                className={`rounded-[3px] px-2 py-0.5 font-medium transition-colors ${
+                  catMode === "exclude"
+                    ? "bg-warn text-accent-ink"
+                    : "text-ink-2 hover:text-ink"
+                }`}
+              >
+                Bukan (is not)
+              </button>
+            </fieldset>
+          ) : null}
         </div>
 
         {hasActiveFilters ? (
@@ -135,6 +175,43 @@ export function FilterPanel({
         ) : null}
       </div>
 
+      {/* Active tag summary bar */}
+      {hasActiveFilters ? (
+        <div className="flex flex-wrap gap-1.5 border-b border-rule pb-2.5 text-[11px]">
+          {Object.entries(filters.categorical ?? {}).flatMap(([col, vals]) =>
+            vals.map((v) => (
+              <button
+                key={`inc-${col}-${v}`}
+                type="button"
+                onClick={() => toggleCatValue(col, v, "include")}
+                className="inline-flex items-center gap-1 rounded-[4px] border border-accent bg-accent/10 px-2 py-0.5 text-ink hover:bg-accent/20"
+                title="Klik untuk menghapus filter"
+              >
+                <span className="text-ink-2">{col} =</span>
+                <span className="font-medium">{v}</span>
+                <span aria-hidden>×</span>
+              </button>
+            )),
+          )}
+          {Object.entries(filters.categoricalExclude ?? {}).flatMap(
+            ([col, vals]) =>
+              vals.map((v) => (
+                <button
+                  key={`exc-${col}-${v}`}
+                  type="button"
+                  onClick={() => toggleCatValue(col, v, "exclude")}
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-warn bg-warn/10 px-2 py-0.5 text-ink hover:bg-warn/20"
+                  title="Klik untuk menghapus filter"
+                >
+                  <span className="text-warn">{col} ≠</span>
+                  <span className="font-medium">{v}</span>
+                  <span aria-hidden>×</span>
+                </button>
+              )),
+          )}
+        </div>
+      ) : null}
+
       {isLoading ? (
         <p className="text-xs text-ink-2">Memuat nilai filter...</p>
       ) : null}
@@ -142,24 +219,34 @@ export function FilterPanel({
       {colValues && "values" in colValues ? (
         <div className="flex max-h-36 flex-wrap gap-2 overflow-y-auto pt-1">
           {colValues.values.map((item) => {
-            const checked = (
+            const isIncluded = (
               filters.categorical?.[activeCol.name] ?? []
             ).includes(item.value);
+            const isExcluded = (
+              filters.categoricalExclude?.[activeCol.name] ?? []
+            ).includes(item.value);
+            const active = catMode === "include" ? isIncluded : isExcluded;
+            const toneClass = isExcluded
+              ? "border-warn bg-warn/10 text-ink"
+              : isIncluded
+                ? "border-accent bg-accent/10 text-ink"
+                : "border-rule bg-paper text-ink-2 hover:text-ink";
             return (
               <label
                 key={item.value}
-                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[4px] border px-2 py-1 text-xs transition-colors ${
-                  checked
-                    ? "border-accent bg-accent/10 text-ink"
-                    : "border-rule bg-paper text-ink-2 hover:text-ink"
-                }`}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-[4px] border px-2 py-1 text-xs transition-colors ${toneClass}`}
               >
                 <input
                   type="checkbox"
-                  checked={checked}
-                  onChange={() => toggleCatValue(activeCol.name, item.value)}
+                  checked={active}
+                  onChange={() =>
+                    toggleCatValue(activeCol.name, item.value, catMode)
+                  }
                   className="size-3.5 accent-accent"
                 />
+                {isExcluded ? (
+                  <span className="font-mono text-[10px] text-warn">≠</span>
+                ) : null}
                 <span className="max-w-[160px] truncate" title={item.value}>
                   {item.value}
                 </span>

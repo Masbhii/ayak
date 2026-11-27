@@ -95,6 +95,7 @@ export type ColumnValuesResponse =
 
 export type ChartFilters = {
   categorical?: Record<string, string[]>;
+  categoricalExclude?: Record<string, string[]>;
   date?: Record<string, { start?: string; end?: string }>;
   numeric?: Record<string, { min?: number; max?: number }>;
 };
@@ -107,6 +108,52 @@ export type ChartRequest = {
   freq?: Freq;
   topN?: number;
   filters?: ChartFilters;
+};
+
+export type InsightItem = {
+  id: string;
+  kind:
+    | "dominant_category"
+    | "trend"
+    | "outliers"
+    | "correlation"
+    | "missing_hotspot";
+  title: string;
+  detail: string;
+  chartRequest: ChartRequest | null;
+};
+
+export type BoardKpi = {
+  id: string;
+  label: string;
+  value: number;
+  format: "int" | "number";
+};
+
+export type BoardBlock = {
+  id: string;
+  title: string;
+  request: ChartRequest;
+  spec: ChartSpec;
+};
+
+export type AutoBoardResponse = {
+  rowsUsed: number;
+  kpis: BoardKpi[];
+  blocks: BoardBlock[];
+};
+
+export type LlmStatus = {
+  enabled: boolean;
+  provider: string | null;
+  model: string | null;
+};
+
+export type AskChartResponse = {
+  question: string;
+  request: ChartRequest;
+  spec: ChartSpec;
+  note: string;
 };
 
 export function getApiBaseUrl(): string {
@@ -246,5 +293,52 @@ export async function buildChart(
 export async function deleteDataset(datasetId: string): Promise<void> {
   return requestJson(`/datasets/${encodeURIComponent(datasetId)}`, {
     method: "DELETE",
+  });
+}
+
+export async function getInsights(
+  datasetId: string,
+): Promise<{ items: InsightItem[] }> {
+  return requestJson(`/datasets/${encodeURIComponent(datasetId)}/insights`);
+}
+
+export async function getAutoBoard(
+  datasetId: string,
+  filters?: ChartFilters,
+): Promise<AutoBoardResponse> {
+  return requestJson(`/datasets/${encodeURIComponent(datasetId)}/board/auto`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(filters ? { filters } : {}),
+  });
+}
+
+export function getExportCsvUrl(datasetId: string): string {
+  return `${getApiBaseUrl()}/api/v1/datasets/${encodeURIComponent(datasetId)}/export`;
+}
+
+export async function getLlmStatus(): Promise<LlmStatus> {
+  return requestJson("/llm/status");
+}
+
+export async function askDatasetChart(
+  datasetId: string,
+  question: string,
+): Promise<AskChartResponse> {
+  return requestJson(`/datasets/${encodeURIComponent(datasetId)}/ask`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ question }),
+  });
+}
+
+export async function explainDatasetChart(
+  datasetId: string,
+  spec: ChartSpec,
+): Promise<{ explanation: string }> {
+  return requestJson(`/datasets/${encodeURIComponent(datasetId)}/explain`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ spec }),
   });
 }

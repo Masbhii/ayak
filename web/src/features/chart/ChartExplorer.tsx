@@ -7,12 +7,17 @@ import Spinner from "@/animata/progress/spinner";
 import FluidTabs from "@/animata/tabs/fluid-tabs";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
 import { LazyChartCanvas } from "@/components/ayak/LazyChartCanvas";
+import { AskAiBar } from "@/features/chart/AskAiBar";
+import { AutoBoardPanel } from "@/features/chart/AutoBoardPanel";
 import { FilterPanel } from "@/features/chart/FilterPanel";
 import {
   buildChart,
   type ChartFilters,
   type ChartRequest,
   type DatasetMeta,
+  explainDatasetChart,
+  getExportCsvUrl,
+  getLlmStatus,
 } from "@/lib/api";
 import type { ApiError } from "@/lib/errors";
 import type { Agg, ChartSpec, Freq } from "@/lib/figure";
@@ -70,6 +75,7 @@ export function ChartExplorer({
     headingRef.current?.focus();
   }, []);
 
+  const [viewMode, setViewMode] = useState<"explore" | "board">("explore");
   const [chartType, setChartType] = useState<"histogram" | "bar" | "line">(
     "histogram",
   );
@@ -80,6 +86,47 @@ export function ChartExplorer({
   const [topN, setTopN] = useState<number>(15);
   const [filters, setFilters] = useState<ChartFilters>({});
   const [showTable, setShowTable] = useState(false);
+  const [explanation, setExplanation] = useState<string | null>(null);
+  const [explainError, setExplainError] = useState<ApiError | null>(null);
+  const [isExplaining, setIsExplaining] = useState(false);
+
+  const { data: llmStatus } = useQuery({
+    queryKey: ["llm-status"],
+    queryFn: getLlmStatus,
+    staleTime: 60_000,
+  });
+
+  const applyChartRequest = (req: ChartRequest) => {
+    setChartType(req.type);
+    setXCol(req.x);
+    if (req.y) setYCol(req.y);
+    if (req.agg) setAgg(req.agg);
+    if (req.freq) setFreq(req.freq);
+    if (req.topN) setTopN(req.topN);
+    if (req.filters) setFilters(req.filters);
+    setExplanation(null);
+    setViewMode("explore");
+  };
+
+  const handleBarCrossFilter = (column: string, label: string) => {
+    setFilters((prev) => {
+      const current = prev.categorical?.[column] ?? [];
+      const exists = current.includes(label);
+      const nextList = exists
+        ? current.filter((v) => v !== label)
+        : [...current, label];
+      const nextCat = { ...(prev.categorical ?? {}) };
+      if (nextList.length === 0) {
+        delete nextCat[column];
+      } else {
+        nextCat[column] = nextList;
+      }
+      return {
+        ...prev,
+        categorical: Object.keys(nextCat).length ? nextCat : undefined,
+      };
+    });
+  };
 
   const validXCols = useMemo(() => {
     if (chartType === "histogram") return numericCols;
@@ -167,152 +214,58 @@ export function ChartExplorer({
             5. Grafik
           </h2>
           <p className="text-sm text-ink-2">
-            Semua pilihan sumbu dan filter diturunkan langsung dari kolom berkas
-            Anda.
+            Semua pilihan sumbu, papan otomatis, dan filter diturunkan langsung
+            dari kolom berkas Anda.
           </p>
         </div>
 
-        <FluidTabs
-          activeIndex={CHART_TYPES.indexOf(chartType)}
-          onActiveIndexChange={(idx) =>
-            setChartType(CHART_TYPES[idx] ?? "histogram")
-          }
-          className="max-w-xs"
-        >
-          <FluidTabs.List aria-label="Jenis grafik">
-            <FluidTabs.Tab>
-              <FluidTabs.Label>Histogram</FluidTabs.Label>
-            </FluidTabs.Tab>
-            <FluidTabs.Tab>
-              <FluidTabs.Label>Batang</FluidTabs.Label>
-            </FluidTabs.Tab>
-            <FluidTabs.Tab>
-              <FluidTabs.Label>Garis</FluidTabs.Label>
-            </FluidTabs.Tab>
-          </FluidTabs.List>
-        </FluidTabs>
+        <div className="flex flex-wrap items-center gap-2">
+          <fieldset
+            aria-label="Mode tampilan"
+            className="inline-flex rounded-[4px] border border-ink-2 bg-paper p-0.5 text-xs"
+          >
+            <button
+              type="button"
+              onClick={() => setViewMode("explore")}
+              className={`rounded-[3px] px-3 py-1 font-medium transition-colors ${
+                viewMode === "explore"
+                  ? "bg-accent text-accent-ink"
+                  : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              Eksplorasi
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode("board")}
+              className={`rounded-[3px] px-3 py-1 font-medium transition-colors ${
+                viewMode === "board"
+                  ? "bg-accent text-accent-ink"
+                  : "text-ink-2 hover:text-ink"
+              }`}
+            >
+              Papan otomatis
+            </button>
+          </fieldset>
+
+          <a
+            href={getExportCsvUrl(dataset.datasetId)}
+            download
+            className="rounded-[4px] border border-ink-2 bg-paper px-3 py-1.5 text-xs font-medium text-ink hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Unduh CSV bersih
+          </a>
+        </div>
       </div>
 
-      {/* Controls */}
-      <div className="flex flex-wrap items-end gap-4 rounded-[4px] border border-rule bg-surface p-4 text-xs">
-        <label className="flex flex-col gap-1">
-          <span className="uppercase tracking-wide text-ink-2">Sumbu X</span>
-          <select
-            aria-label="Sumbu X"
-            disabled={validXCols.length === 0}
-            value={xCol}
-            onChange={(e) => setXCol(e.target.value)}
-            className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45"
-          >
-            {validXCols.length === 0 ? (
-              <option value="">Tidak ada kolom yang cocok</option>
-            ) : (
-              validXCols.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
-                </option>
-              ))
-            )}
-          </select>
-        </label>
+      {/* Opt-in Free LLM Bar (Ollama / Hugging Face) */}
+      <AskAiBar
+        datasetId={dataset.datasetId}
+        onResult={(res) => applyChartRequest(res.request)}
+        onSessionExpired={onSessionExpired}
+      />
 
-        {chartType !== "histogram" ? (
-          <>
-            <label className="flex flex-col gap-1">
-              <span className="uppercase tracking-wide text-ink-2">
-                Agregasi
-              </span>
-              <select
-                aria-label="Agregasi"
-                value={agg}
-                onChange={(e) => setAgg(e.target.value as Agg)}
-                className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {AGG_OPTIONS.map((opt) => (
-                  <option
-                    key={opt.value}
-                    value={opt.value}
-                    disabled={opt.value !== "count" && numericCols.length === 0}
-                  >
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-
-            <label className="flex flex-col gap-1">
-              <span className="uppercase tracking-wide text-ink-2">
-                Sumbu Y
-              </span>
-              <select
-                aria-label="Sumbu Y"
-                disabled={agg === "count" || numericCols.length === 0}
-                value={yCol}
-                onChange={(e) => setYCol(e.target.value)}
-                className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45"
-              >
-                {numericCols.length === 0 ? (
-                  <option value="">Tidak ada kolom angka</option>
-                ) : (
-                  numericCols.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))
-                )}
-              </select>
-            </label>
-          </>
-        ) : null}
-
-        {chartType === "bar" ? (
-          <label className="flex flex-col gap-1">
-            <span className="uppercase tracking-wide text-ink-2">Teratas</span>
-            <select
-              aria-label="Jumlah kategori teratas"
-              value={topN}
-              onChange={(e) => setTopN(Number(e.target.value))}
-              className="num rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {[5, 10, 15, 25].map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-
-        {chartType === "line" ? (
-          <label className="flex flex-col gap-1">
-            <span className="uppercase tracking-wide text-ink-2">Periode</span>
-            <select
-              aria-label="Periode waktu"
-              value={freq}
-              onChange={(e) => setFreq(e.target.value as Freq)}
-              className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {FREQ_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
-
-        {spec ? (
-          <button
-            type="button"
-            onClick={() => setShowTable((v) => !v)}
-            className="ml-auto rounded-[4px] border border-ink-2 bg-paper px-3 py-1.5 font-medium text-ink hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {showTable ? "Lihat sebagai grafik" : "Lihat sebagai tabel"}
-          </button>
-        ) : null}
-      </div>
-
-      {/* Filters */}
+      {/* Shared Tag Filters (is / is not) */}
       <FilterPanel
         datasetId={dataset.datasetId}
         columns={dataset.columns}
@@ -321,48 +274,263 @@ export function ChartExplorer({
         onSessionExpired={onSessionExpired}
       />
 
-      {/* Chart / Empty / Error */}
-      {!canQuery ? (
-        <div className="rounded-[4px] border border-rule bg-surface p-6 text-sm text-ink-2">
-          Grafik {chartType} membutuhkan kolom{" "}
-          {chartType === "histogram"
-            ? "angka"
-            : chartType === "bar"
-              ? "kategori/teks"
-              : "tanggal"}
-          . Pilih jenis grafik lain yang sesuai dengan kolom berkas Anda.
-        </div>
-      ) : null}
+      {viewMode === "board" ? (
+        <AutoBoardPanel
+          datasetId={dataset.datasetId}
+          cleaningKey={cleaningKey}
+          filters={filters}
+          onBarCrossFilter={handleBarCrossFilter}
+          onOpenInExplorer={applyChartRequest}
+          onSessionExpired={onSessionExpired}
+        />
+      ) : (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <FluidTabs
+              activeIndex={CHART_TYPES.indexOf(chartType)}
+              onActiveIndexChange={(idx) => {
+                setChartType(CHART_TYPES[idx] ?? "histogram");
+                setExplanation(null);
+              }}
+              className="max-w-xs"
+            >
+              <FluidTabs.List aria-label="Jenis grafik">
+                <FluidTabs.Tab>
+                  <FluidTabs.Label>Histogram</FluidTabs.Label>
+                </FluidTabs.Tab>
+                <FluidTabs.Tab>
+                  <FluidTabs.Label>Batang</FluidTabs.Label>
+                </FluidTabs.Tab>
+                <FluidTabs.Tab>
+                  <FluidTabs.Label>Garis</FluidTabs.Label>
+                </FluidTabs.Tab>
+              </FluidTabs.List>
+            </FluidTabs>
 
-      <ErrorNotice error={error ?? null} />
+            {llmStatus?.enabled && spec ? (
+              <button
+                type="button"
+                disabled={isExplaining}
+                onClick={async () => {
+                  setIsExplaining(true);
+                  setExplainError(null);
+                  try {
+                    const res = await explainDatasetChart(
+                      dataset.datasetId,
+                      spec,
+                    );
+                    setExplanation(res.explanation);
+                  } catch (err) {
+                    if (
+                      (err as { code?: string }).code === "DATASET_NOT_FOUND"
+                    ) {
+                      onSessionExpired();
+                    } else {
+                      setExplainError(err as ApiError);
+                    }
+                  } finally {
+                    setIsExplaining(false);
+                  }
+                }}
+                className="rounded-[4px] border border-ink-2 bg-paper px-3 py-1.5 text-xs font-medium text-ink hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45"
+              >
+                {isExplaining ? "Menjelaskan..." : "Jelaskan grafik ini"}
+              </button>
+            ) : null}
+          </div>
 
-      {isLoading ? (
-        <div className="flex h-[360px] items-center justify-center gap-3 rounded-[4px] border border-rule bg-surface text-sm text-ink-2">
-          <Spinner outerSize="h-5 w-5" childSize="h-3.5 w-3.5" />
-          <span>Menyusun grafik...</span>
-        </div>
-      ) : null}
+          {explanation ? (
+            <div className="rounded-[4px] border border-rule bg-surface p-3.5 text-xs leading-relaxed text-ink">
+              <div className="mb-1 text-[11px] font-medium uppercase tracking-wide text-ink-2">
+                Ringkasan AI (dari angka grafik)
+              </div>
+              {explanation}
+            </div>
+          ) : null}
+          <ErrorNotice error={explainError} />
 
-      {spec ? (
-        <figure
-          ref={chartBoxRef}
-          className="space-y-3 rounded-[4px] border border-rule bg-surface p-4"
-        >
-          {showTable ? (
-            <ChartSpecTable spec={spec} />
-          ) : (
-            <LazyChartCanvas spec={spec} ariaLabel={ariaLabel} />
-          )}
+          {/* Controls */}
+          <div className="flex flex-wrap items-end gap-4 rounded-[4px] border border-rule bg-surface p-4 text-xs">
+            <label className="flex flex-col gap-1">
+              <span className="uppercase tracking-wide text-ink-2">
+                Sumbu X
+              </span>
+              <select
+                aria-label="Sumbu X"
+                disabled={validXCols.length === 0}
+                value={xCol}
+                onChange={(e) => setXCol(e.target.value)}
+                className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45"
+              >
+                {validXCols.length === 0 ? (
+                  <option value="">Tidak ada kolom yang cocok</option>
+                ) : (
+                  validXCols.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))
+                )}
+              </select>
+            </label>
 
-          <figcaption aria-live="polite" className="text-xs text-ink-2">
-            <span className="num">{formatInt(spec.rowsUsed)}</span> baris
-            digunakan.
-            {spec.type === "bar" && spec.hiddenCategories > 0
-              ? ` Menampilkan ${formatInt(spec.labels.length)} kategori teratas; ${formatInt(spec.hiddenCategories)} kategori lainnya tidak ditampilkan.`
-              : null}
-          </figcaption>
-        </figure>
-      ) : null}
+            {chartType !== "histogram" ? (
+              <>
+                <label className="flex flex-col gap-1">
+                  <span className="uppercase tracking-wide text-ink-2">
+                    Agregasi
+                  </span>
+                  <select
+                    aria-label="Agregasi"
+                    value={agg}
+                    onChange={(e) => setAgg(e.target.value as Agg)}
+                    className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {AGG_OPTIONS.map((opt) => (
+                      <option
+                        key={opt.value}
+                        value={opt.value}
+                        disabled={
+                          opt.value !== "count" && numericCols.length === 0
+                        }
+                      >
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="uppercase tracking-wide text-ink-2">
+                    Sumbu Y
+                  </span>
+                  <select
+                    aria-label="Sumbu Y"
+                    disabled={agg === "count" || numericCols.length === 0}
+                    value={yCol}
+                    onChange={(e) => setYCol(e.target.value)}
+                    className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45"
+                  >
+                    {numericCols.length === 0 ? (
+                      <option value="">Tidak ada kolom angka</option>
+                    ) : (
+                      numericCols.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </label>
+              </>
+            ) : null}
+
+            {chartType === "bar" ? (
+              <label className="flex flex-col gap-1">
+                <span className="uppercase tracking-wide text-ink-2">
+                  Teratas
+                </span>
+                <select
+                  aria-label="Jumlah kategori teratas"
+                  value={topN}
+                  onChange={(e) => setTopN(Number(e.target.value))}
+                  className="num rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {[5, 10, 15, 25].map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            {chartType === "line" ? (
+              <label className="flex flex-col gap-1">
+                <span className="uppercase tracking-wide text-ink-2">
+                  Periode
+                </span>
+                <select
+                  aria-label="Periode waktu"
+                  value={freq}
+                  onChange={(e) => setFreq(e.target.value as Freq)}
+                  className="rounded-[4px] border border-ink-2 bg-paper px-2.5 py-1.5 text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {FREQ_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+
+            {spec ? (
+              <button
+                type="button"
+                onClick={() => setShowTable((v) => !v)}
+                className="ml-auto rounded-[4px] border border-ink-2 bg-paper px-3 py-1.5 font-medium text-ink hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {showTable ? "Lihat sebagai grafik" : "Lihat sebagai tabel"}
+              </button>
+            ) : null}
+          </div>
+
+          {/* Chart / Empty / Error */}
+          {!canQuery ? (
+            <div className="rounded-[4px] border border-rule bg-surface p-6 text-sm text-ink-2">
+              Grafik {chartType} membutuhkan kolom{" "}
+              {chartType === "histogram"
+                ? "angka"
+                : chartType === "bar"
+                  ? "kategori/teks"
+                  : "tanggal"}
+              . Pilih jenis grafik lain yang sesuai dengan kolom berkas Anda.
+            </div>
+          ) : null}
+
+          <ErrorNotice error={error ?? null} />
+
+          {isLoading ? (
+            <div className="flex h-[360px] items-center justify-center gap-3 rounded-[4px] border border-rule bg-surface text-sm text-ink-2">
+              <Spinner outerSize="h-5 w-5" childSize="h-3.5 w-3.5" />
+              <span>Menyusun grafik...</span>
+            </div>
+          ) : null}
+
+          {spec ? (
+            <figure
+              ref={chartBoxRef}
+              className="space-y-3 rounded-[4px] border border-rule bg-surface p-4"
+            >
+              {showTable ? (
+                <ChartSpecTable spec={spec} />
+              ) : (
+                <LazyChartCanvas
+                  spec={spec}
+                  ariaLabel={ariaLabel}
+                  onBarClick={
+                    spec.type === "bar"
+                      ? (label) => handleBarCrossFilter(spec.x, label)
+                      : undefined
+                  }
+                />
+              )}
+
+              <figcaption aria-live="polite" className="text-xs text-ink-2">
+                <span className="num">{formatInt(spec.rowsUsed)}</span> baris
+                digunakan.
+                {spec.type === "bar" && spec.hiddenCategories > 0
+                  ? ` Menampilkan ${formatInt(spec.labels.length)} kategori teratas; ${formatInt(spec.hiddenCategories)} kategori lainnya tidak ditampilkan.`
+                  : null}
+                {spec.type === "bar"
+                  ? " Klik batang untuk menyaring kategori."
+                  : null}
+              </figcaption>
+            </figure>
+          ) : null}
+        </>
+      )}
     </section>
   );
 }
