@@ -24,11 +24,11 @@ Analis data sering menerima berkas CSV berbeda setiap minggu—dengan encoding, 
 2. **Periksa** — Deteksi encoding, pemisah, kelengkapan sel, tipe kolom (`numeric`, `datetime`, `categorical`, `text`), koreksi tipe secara manual, dan pratinjau 10 baris pertama.
 3. **Bersihkan** — Pembersihan **opt-in** (hapus kolom kosong, hapus duplikat, tangani nilai kosong) dengan laporan dampak baris/kolom secara langsung dan tombol "Kembalikan ke data asli".
 4. **Ringkasan** — Statistik deskriptif per tipe kolom (angka, kategori/teks, tanggal) yang bisa diurutkan.
-5. **Grafik** — Histogram, batang (*bar*), dan garis (*line*) interaktif dengan filter dinamis per tipe kolom serta tombol **Lihat sebagai tabel** untuk aksesibilitas.
+5. **Grafik & Papan Otomatis** — Histogram, batang (*bar*), dan garis (*line*) interaktif dengan filter tag **`Adalah (is)` / `Bukan (is not)`**, *cross-filtering* klik batang, **Papan Otomatis** (KPI + multi-grafik), **Temuan Cepat** berbasis statistik pandas, **Unduh CSV bersih**, tombol **Lihat sebagai tabel**, serta **Tanya AI** opsional (Ollama / Hugging Face).
 
 ### Yang sengaja tidak dilakukan
 
-Database, akun/login, penyimpanan permanen, model ML/prediksi, NLP, format selain CSV, ekspor CSV hasil bersih, dan gabung banyak berkas. Setiap fitur tersebut menambah kompleksitas operasional di luar kebutuhan inti eksplorasi cepat dalam satu sesi.
+Database, akun/login, penyimpanan permanen, model ML/prediksi, format selain CSV, dan gabung banyak berkas. Setiap fitur tersebut menambah kompleksitas operasional di luar kebutuhan inti eksplorasi cepat dalam satu sesi.
 
 ---
 
@@ -126,6 +126,6 @@ cd web && pnpm test:e2e
 
 ## Langkah berikutnya
 
-- Ekspor CSV hasil pembersihan (streaming download).
-- Penggabungan (*join*) beberapa berkas CSV dalam satu sesi.
-- Penyimpanan sesi persisten (membutuhkan database dan autentikasi).
+- Gabung (*join*) beberapa berkas CSV dalam satu sesi.
+- Board persisten & tautan embed (`/embed/[boardId]`, membutuhkan database).
+- Dukungan berkas Excel (`.xlsx`).
