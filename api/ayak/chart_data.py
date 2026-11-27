@@ -47,6 +47,10 @@ def apply_filters(
         if not vals:
             raise AppError("FILTER_EMPTY_SELECTION", f"Pilih minimal satu nilai untuk filter '{c}'.")
         out = out[out[c].isin(vals)]
+    for c, vals in (f.get("categoricalExclude") or {}).items():
+        _col(out, types, c, "categorical", "filter")
+        if vals:
+            out = out[~out[c].isin(vals)]
     for c, r in (f.get("date") or {}).items():
         _col(out, types, c, "datetime", "filter")
         if r.get("start"):

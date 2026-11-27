@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections import defaultdict, deque
@@ -8,17 +9,21 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
-from . import analyzer, chart_data
+from . import analyzer, board, chart_data, insights, llm
 from .cleaner import CleaningOptions, completeness_pct
 from .errors import AppError
 from .loader import MAX_BYTES, load_csv, reinfer
 from .sample import load_sample_bytes
 from .schemas import (
+    AskRequest,
+    AutoBoardRequest,
     ChartRequest,
     CleaningOptionsSchema,
     CleaningResponse,
     DatasetMeta,
+    ExplainRequest,
     HealthResponse,
+    LlmStatusResponse,
     TypeOverrideRequest,
 )
 from .serialize import preview_records
@@ -70,6 +75,11 @@ def get_store(request: Request) -> DatasetStore:
 
 def enforce_upload_rate_limit(request: Request) -> None:
     limiter: RateLimiter = request.app.state.rate_limiter
+    limiter.check(_client_ip(request))
+
+
+def enforce_llm_rate_limit(request: Request) -> None:
+    limiter: RateLimiter = request.app.state.llm_rate_limiter
     limiter.check(_client_ip(request))
 
 
@@ -264,3 +274,71 @@ def build_chart_spec(
 def delete_dataset(dataset_id: str, store: StoreDep) -> Response:
     store.delete(dataset_id)
     return Response(status_code=204)
+
+
+@router.get("/datasets/{dataset_id}/insights")
+def get_insights(dataset_id: str, store: StoreDep) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    view = session.get_view()
+    return {"items": insights.generate_insights(view.df, session.types)}
+
+
+@router.post("/datasets/{dataset_id}/board/auto")
+def get_auto_board(
+    dataset_id: str,
+    store: StoreDep,
+    body: AutoBoardRequest | None = None,
+) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    view = session.get_view()
+    filters_dict = (
+        body.filters.model_dump(by_alias=True, exclude_none=True) if body and body.filters else None
+    )
+    return board.build_auto_board(view.df, session.types, filters_dict)
+
+
+@router.get("/datasets/{dataset_id}/export")
+def export_cleaned_csv(dataset_id: str, store: StoreDep) -> Response:
+    session: DatasetSession = store.get(dataset_id)
+    view = session.get_view()
+    csv_text = view.df.to_csv(index=False)
+    safe_base = re.sub(r"[^0-9A-Za-z._-]+", "_", session.filename).strip("_") or "dataset.csv"
+    if not safe_base.lower().endswith(".csv"):
+        safe_base = f"{safe_base}.csv"
+    return Response(
+        content=csv_text.encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="ayak_{safe_base}"'},
+    )
+
+
+@router.get("/llm/status", response_model=LlmStatusResponse)
+def get_llm_status() -> LlmStatusResponse:
+    return LlmStatusResponse.model_validate(llm.llm_status())
+
+
+@router.post(
+    "/datasets/{dataset_id}/ask",
+    dependencies=[Depends(enforce_llm_rate_limit)],
+)
+def ask_dataset_chart(
+    dataset_id: str,
+    body: AskRequest,
+    store: StoreDep,
+) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    view = session.get_view()
+    return llm.ask_chart(body.question, view.df, session.types)
+
+
+@router.post(
+    "/datasets/{dataset_id}/explain",
+    dependencies=[Depends(enforce_llm_rate_limit)],
+)
+def explain_dataset_chart(
+    dataset_id: str,
+    body: ExplainRequest,
+    store: StoreDep,
+) -> dict[str, Any]:
+    store.get(dataset_id)
+    return llm.explain_chart(body.spec)

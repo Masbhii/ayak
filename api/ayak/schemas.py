@@ -89,6 +89,7 @@ class NumericRangeFilter(CamelModel):
 
 class ChartFilters(CamelModel):
     categorical: dict[str, list[str]] | None = None
+    categorical_exclude: dict[str, list[str]] | None = None
     date: dict[str, DateRangeFilter] | None = None
     numeric: dict[str, NumericRangeFilter] | None = None
 
@@ -101,3 +102,21 @@ class ChartRequest(CamelModel):
     freq: Literal["day", "week", "month"] = "month"
     top_n: int = 15
     filters: ChartFilters | None = None
+
+
+class AutoBoardRequest(CamelModel):
+    filters: ChartFilters | None = None
+
+
+class AskRequest(CamelModel):
+    question: str = Field(..., min_length=2, max_length=400)
+
+
+class ExplainRequest(CamelModel):
+    spec: dict[str, Any]
+
+
+class LlmStatusResponse(CamelModel):
+    enabled: bool
+    provider: str | None = None
+    model: str | None = None
