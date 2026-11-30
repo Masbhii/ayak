@@ -35,7 +35,7 @@ def create_app(
     rate_limiter: RateLimiter | None = None,
     llm_rate_limiter: RateLimiter | None = None,
 ) -> FastAPI:
-    application = FastAPI(title="Ayak API", version="2.0.0")
+    application = FastAPI(title="Ayak API", version="1.1.0")
     application.state.store = store or DatasetStore()
     application.state.rate_limiter = rate_limiter or RateLimiter()
     application.state.llm_rate_limiter = llm_rate_limiter or RateLimiter(max_requests=10, window_seconds=3600)

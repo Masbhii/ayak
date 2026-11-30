@@ -9,10 +9,11 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 
-from . import analyzer, board, chart_data, insights, llm
+from . import analyzer, board, chart_data, llm
 from .cleaner import CleaningOptions, completeness_pct
 from .errors import AppError
 from .loader import MAX_BYTES, load_csv, reinfer
+from .pipeline import MAX_STEPS, apply_step, new_step, replay
 from .sample import load_sample_bytes
 from .schemas import (
     AskRequest,
@@ -20,6 +21,7 @@ from .schemas import (
     ChartRequest,
     CleaningOptionsSchema,
     CleaningResponse,
+    CleaningStepRequest,
     DatasetMeta,
     ExplainRequest,
     HealthResponse,
@@ -85,6 +87,7 @@ def enforce_llm_rate_limit(request: Request) -> None:
 
 def _build_meta(session: DatasetSession) -> DatasetMeta:
     view = session.get_view()
+    eff_types = session.get_effective_types()
     df = view.df
     n_rows = len(df)
     columns = []
@@ -95,7 +98,7 @@ def _build_meta(session: DatasetSession) -> DatasetMeta:
             {
                 "name": col,
                 "originalName": session.original_names.get(col, col),
-                "type": session.types[col],
+                "type": eff_types[col],
                 "missing": missing,
                 "missingPct": missing_pct,
             }
@@ -116,6 +119,8 @@ def _build_meta(session: DatasetSession) -> DatasetMeta:
                 "dropDuplicates": session.cleaning.drop_duplicates,
                 "missing": session.cleaning.missing,
             },
+            "cleaningSteps": len(session.cleaning_steps),
+            "version": session.version,
             "view": view.after,
             "preview": preview_records(df),
         }
@@ -129,6 +134,7 @@ def _create_session(store: DatasetStore, raw_bytes: bytes, filename: str, source
         filename=filename,
         source=source,
         raw=loaded.raw,
+        raw_unstripped=loaded.raw_unstripped,
         typed=loaded.typed,
         types=loaded.types,
         original_names=loaded.original_names,
@@ -147,7 +153,7 @@ router = APIRouter(prefix="/api/v1")
 @router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
     """Liveness check endpoint."""
-    return HealthResponse(status="ok", version="1.0.0")
+    return HealthResponse(status="ok", version="1.1.0")
 
 
 @router.post(
@@ -208,11 +214,20 @@ def override_types(
         day_first=day_first,
         default_decimal=session.meta["defaultDecimal"],
     )
+    if session.cleaning_steps:
+        replay(
+            session.raw_for_quality(),
+            typed,
+            types,
+            session.cleaning_steps,
+            default_decimal=str(session.meta.get("defaultDecimal", ".")),
+        )
     session.overrides = merged_overrides
     session.day_first = day_first
     session.typed = typed
     session.types = types
     session.warnings = warnings
+    session.bump_version()
     return _build_meta(session)
 
 
@@ -222,12 +237,15 @@ def update_cleaning(
     body: CleaningOptionsSchema,
     store: StoreDep,
 ) -> CleaningResponse:
+    """Legacy v1.0 shim retained for 1.1.0 compatibility (D18)."""
     session: DatasetSession = store.get(dataset_id)
+    session.cleaning_steps = []
     session.cleaning = CleaningOptions(
         drop_empty_columns=body.drop_empty_columns,
         drop_duplicates=body.drop_duplicates,
         missing=body.missing,
     )
+    session.bump_version()
     view = session.get_view()
     return CleaningResponse.model_validate(
         {
@@ -239,11 +257,117 @@ def update_cleaning(
     )
 
 
+@router.get("/datasets/{dataset_id}/quality")
+def get_quality_report(dataset_id: str, store: StoreDep) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    report = session.get_quality()
+    return {
+        **report,
+        "original": {
+            "rows": int(len(session.typed)),
+            "columns": int(len(session.typed.columns)),
+            "completenessPct": completeness_pct(session.typed),
+        },
+        "version": session.version,
+    }
+
+
+@router.get("/datasets/{dataset_id}/cleaning/steps")
+def list_cleaning_steps(dataset_id: str, store: StoreDep) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    rep = session.get_replay()
+    return {
+        "steps": rep.impacts,
+        "view": rep.after,
+        "completenessPct": completeness_pct(rep.typed),
+        "version": session.version,
+    }
+
+
+@router.post("/datasets/{dataset_id}/cleaning/steps")
+def add_cleaning_step(
+    dataset_id: str,
+    body: CleaningStepRequest,
+    store: StoreDep,
+    dry_run: Annotated[bool, Query(alias="dryRun")] = False,
+) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    if not dry_run and len(session.cleaning_steps) >= MAX_STEPS:
+        raise AppError(
+            "TOO_MANY_STEPS",
+            f"Maksimal {MAX_STEPS} langkah pembersihan per sesi. Urungkan atau mulai ulang dulu.",
+            422,
+        )
+    cur = session.get_replay()
+    default_dec = str(session.meta.get("defaultDecimal", "."))
+    _, next_typed, _, impact = apply_step(
+        cur.raw,
+        cur.typed,
+        cur.types,
+        body.fix,
+        body.params,
+        default_decimal=default_dec,
+    )
+    if dry_run:
+        return {
+            "dryRun": True,
+            "fix": body.fix,
+            "params": body.params,
+            "impact": impact,
+            "completenessPct": completeness_pct(next_typed),
+            "version": session.version,
+        }
+    step = new_step(body.fix, body.params)
+    session.cleaning_steps.append(step)
+    session.bump_version()
+    rep = session.get_replay()
+    return {
+        "dryRun": False,
+        "step": rep.impacts[-1],
+        "impact": rep.impacts[-1]["impact"],
+        "view": rep.after,
+        "completenessPct": completeness_pct(rep.typed),
+        "version": session.version,
+    }
+
+
+@router.delete("/datasets/{dataset_id}/cleaning/steps/last")
+def undo_last_cleaning_step(dataset_id: str, store: StoreDep) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    if not session.cleaning_steps:
+        raise AppError("NOTHING_TO_UNDO", "Belum ada langkah pembersihan untuk diurungkan.", 409)
+    removed = session.cleaning_steps.pop()
+    session.bump_version()
+    rep = session.get_replay()
+    return {
+        "undone": {"id": removed.id, "fix": removed.fix, "params": removed.params},
+        "steps": rep.impacts,
+        "view": rep.after,
+        "completenessPct": completeness_pct(rep.typed),
+        "version": session.version,
+    }
+
+
+@router.delete("/datasets/{dataset_id}/cleaning/steps")
+def reset_cleaning_steps(dataset_id: str, store: StoreDep) -> dict[str, Any]:
+    session: DatasetSession = store.get(dataset_id)
+    session.cleaning_steps = []
+    session.cleaning = CleaningOptions()
+    session.bump_version()
+    rep = session.get_replay()
+    return {
+        "steps": [],
+        "view": rep.after,
+        "completenessPct": completeness_pct(rep.typed),
+        "version": session.version,
+    }
+
+
 @router.get("/datasets/{dataset_id}/summary")
 def get_summary(dataset_id: str, store: StoreDep) -> dict[str, Any]:
     session: DatasetSession = store.get(dataset_id)
     view = session.get_view()
-    return analyzer.summarize(view.df, session.types)
+    return analyzer.summarize(view.df, session.get_effective_types())
 
 
 @router.get("/datasets/{dataset_id}/columns/{name}/values")
@@ -255,7 +379,7 @@ def get_column_values(
 ) -> dict[str, Any]:
     session: DatasetSession = store.get(dataset_id)
     view = session.get_view()
-    return analyzer.column_values(view.df, session.types, name, limit=limit)
+    return analyzer.column_values(view.df, session.get_effective_types(), name, limit=limit)
 
 
 @router.post("/datasets/{dataset_id}/chart")
@@ -267,7 +391,7 @@ def build_chart_spec(
     session: DatasetSession = store.get(dataset_id)
     view = session.get_view()
     req_dict = body.model_dump(by_alias=True, exclude_none=True)
-    return chart_data.build_chart(view.df, session.types, req_dict)
+    return chart_data.build_chart(view.df, session.get_effective_types(), req_dict)
 
 
 @router.delete("/datasets/{dataset_id}", status_code=204)
@@ -280,7 +404,11 @@ def delete_dataset(dataset_id: str, store: StoreDep) -> Response:
 def get_insights(dataset_id: str, store: StoreDep) -> dict[str, Any]:
     session: DatasetSession = store.get(dataset_id)
     view = session.get_view()
-    return {"items": insights.generate_insights(view.df, session.types)}
+    return {
+        "items": session.get_insights(),
+        "computedOn": view.after,
+        "version": session.version,
+    }
 
 
 @router.post("/datasets/{dataset_id}/board/auto")
@@ -294,7 +422,7 @@ def get_auto_board(
     filters_dict = (
         body.filters.model_dump(by_alias=True, exclude_none=True) if body and body.filters else None
     )
-    return board.build_auto_board(view.df, session.types, filters_dict)
+    return board.build_auto_board(view.df, session.get_effective_types(), filters_dict)
 
 
 @router.get("/datasets/{dataset_id}/export")

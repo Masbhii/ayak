@@ -54,6 +54,8 @@ class DatasetMeta(CamelModel):
     completeness_pct: float
     warnings: list[WarningItem]
     cleaning: CleaningOptionsSchema
+    cleaning_steps: int = 0
+    version: int = 1
     view: ShapeSchema
     preview: list[dict[str, Any]]
 
@@ -120,3 +122,8 @@ class LlmStatusResponse(CamelModel):
     enabled: bool
     provider: str | None = None
     model: str | None = None
+
+
+class CleaningStepRequest(CamelModel):
+    fix: str
+    params: dict[str, Any] = Field(default_factory=dict)

@@ -35,6 +35,13 @@ This document records the architectural, product, and technical decisions for **
 - **Step focus & optimistic cleaning UX:** Each step panel focuses its `<h2>` heading on mount (deterministic even with dynamically loaded chunks), `handleCleaningChange` updates checkbox/radio state optimistically with rollback on error, and `globals.css` sets `color-scheme: light` / `dark` so native form controls match dark mode.
 - **Playwright E2E + `axe-core` audit:** Added `@playwright/test` and `axe-core` as `web/` devDependencies (`pnpm test:e2e` runs `web/e2e/smoke.spec.ts` independently from Vitest so CI remains fast and browser-free). Verified 0 WCAG 2.1 AA violations across all 5 steps in both light and dark themes.
 
+## Update 1 (U1–U2) Decisions (D17–D24)
+
+- **D17 / Replay & Type Override Interaction:** Cleaning is an ordered list of up to 20 pure `CleaningStep`s replayed deterministically on immutable originals (`replay(raw_unstripped, typed, types, steps)`). When `PUT /datasets/{id}/types` overrides a column type while steps exist, Ayak re-replays the existing steps against the newly typed DataFrame before committing; if any step is no longer applicable (e.g., `fill_missing(mean)` on a column overridden to `text`), the override returns `422 FIX_NOT_APPLICABLE` without mutating the session.
+- **D18 / Compatibility Shim (`version: 1.1.0`):** `PUT /datasets/{id}/cleaning` is retained as a thin compatibility shim in `1.1.0` until the Web UI migrates to step-based cleaning in U4.
+- **D22 / Per-Version Caching:** `DatasetSession.version` increments on every step add/undo/reset or type override; `get_replay()`, `get_quality()`, and `get_insights()` cache results per `version` so repeated reads do not recompute.
+- **Whitespace vs Exact Duplicates (Lampiran U-B):** `drop_duplicates` compares raw string columns (unstripped) alongside typed numeric/datetime columns so rows differing only in whitespace are NOT collapsed until `trim_whitespace` is applied first.
+
 ## v2.0 Polymer-Inspired Exploration & Opt-In Free LLM
 
 - **Deterministic Auto-Board & Rule-Based Insights (`api/ayak/board.py`, `api/ayak/insights.py`):** Added `POST /api/v1/datasets/{id}/board/auto` (KPI strip + up to 4 auto-chosen charts derived strictly from column types) and `GET /api/v1/datasets/{id}/insights` (dominant category share, period-over-period trend, IQR outliers, Pearson correlation `|r| >= 0.6`, missingness hotspot). Zero LLM dependency and zero hard-coded column names.
