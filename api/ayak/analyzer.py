@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from .errors import AppError
+from .explain import Explain, fmt_id
 
 AGGS = ("sum", "mean", "median", "count")
 FREQS = {"day": "D", "week": "W-MON", "month": "MS"}
@@ -25,35 +26,89 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, list[dict[st
         if c not in df.columns:
             continue
         s = df[c]
-        base = {"column": c, "count": int(s.notna().sum()), "missing": int(s.isna().sum())}
+        valid_n = int(s.notna().sum())
+        miss_n = int(s.isna().sum())
+        base = {"column": c, "count": valid_n, "missing": miss_n}
         if t == "numeric":
+            mean_v = _num(s.mean())
+            median_v = _num(s.median())
+            std_v = _num(s.std(ddof=1)) if valid_n >= 2 else None
+            min_v = _num(s.min())
+            max_v = _num(s.max())
+            exp = (
+                Explain()
+                .uses([c])
+                .step(
+                    "Saring nilai terisi",
+                    f"Menggunakan {fmt_id(valid_n)} baris terisi pada '{c}'; "
+                    f"{fmt_id(miss_n)} baris kosong dikecualikan.",
+                )
+                .step(
+                    "Hitung statistik angka",
+                    "Rata-rata = jumlah dibagi n; median = nilai tengah; "
+                    "simpangan baku memakai rumus sampel (ddof=1); min dan maks dari nilai ekstrem.",
+                )
+                .rows(valid_n)
+                .exclude(f"nilai {c} kosong", miss_n)
+            )
             numeric.append(
                 {
                     **base,
-                    "mean": _num(s.mean()),
-                    "median": _num(s.median()),
-                    "min": _num(s.min()),
-                    "max": _num(s.max()),
+                    "mean": mean_v,
+                    "median": median_v,
+                    "std": std_v,
+                    "min": min_v,
+                    "max": max_v,
+                    "explain": exp.to_dict(),
                 }
             )
         elif t == "datetime":
             non_null = s.dropna()
+            exp = (
+                Explain()
+                .uses([c])
+                .step(
+                    "Saring tanggal terisi",
+                    f"Menggunakan {fmt_id(valid_n)} baris terisi pada '{c}'; "
+                    f"{fmt_id(miss_n)} baris kosong dikecualikan.",
+                )
+                .step(
+                    "Tentukan rentang tanggal",
+                    "Ambil tanggal paling awal dan paling akhir dari seluruh baris terisi.",
+                )
+                .rows(valid_n)
+                .exclude(f"nilai {c} kosong", miss_n)
+            )
             dates.append(
                 {
                     **base,
                     "min": None if non_null.empty else non_null.min().isoformat(),
                     "max": None if non_null.empty else non_null.max().isoformat(),
+                    "explain": exp.to_dict(),
                 }
             )
         else:
             vc = s.value_counts()
+            uniq_n = int(s.nunique())
+            exp = (
+                Explain()
+                .uses([c])
+                .step(
+                    "Hitung frekuensi nilai",
+                    f"Menghitung {fmt_id(uniq_n)} nilai unik dari {fmt_id(valid_n)} baris terisi pada '{c}'; "
+                    "nilai terbanyak dipilih dari frekuensi tertinggi.",
+                )
+                .rows(valid_n)
+                .exclude(f"nilai {c} kosong", miss_n)
+            )
             categorical.append(
                 {
                     **base,
                     "type": t,
-                    "unique": int(s.nunique()),
+                    "unique": uniq_n,
                     "top": None if vc.empty else str(vc.index[0]),
                     "topCount": 0 if vc.empty else int(vc.iloc[0]),
+                    "explain": exp.to_dict(),
                 }
             )
     return {"numeric": numeric, "categorical": categorical, "datetime": dates}
