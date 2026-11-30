@@ -221,3 +221,33 @@ def test_fuzz_200_random_inputs_never_escape_with_traceback() -> None:
         except AppError as err:
             assert err.code
             assert err.message
+
+
+def test_report_csv_with_preamble_footer_and_english_dates() -> None:
+    report = (
+        b'"Name": ,"ANON USER"\n'
+        b'"Address": ,"JAKARTA, INDONESIA"\n'
+        b'"Email": ,"anon@example.com"\n'
+        b'"Report Period": ,"Sat, Jan 15, 2022 - Wed, Jul 15, 2026"\n'
+        b"\n"
+        b'"Transaction History Report"\n'
+        b"\n"
+        b'"Order Date","Order Time","Order Number","Transaction","Asset","Status","Total Amount"\n'
+        b'"Mon, Jun 27, 2022","09:14:44",10266873,"Gold","GOLD","SUCCESS",2434\n'
+        b'"Sat, Jul 16, 2022","19:12:55",10954267,"Gold","GOLD","SUCCESS",2269\n'
+        b'"Tue, Jul 04, 2023","10:43:19",11119946,"Top Up","TOP UP","SUCCESS",10000\n'
+        b'"Tue, Jul 04, 2023","10:44:11",30754901,"Crypto","BTC","SUCCESS",10000\n'
+        b'"","","","","","",""\n'
+        b'"","","","","","",""\n'
+        b'"*USD-IDR conversion rate: mid price at transaction time.","","","","","",""\n'
+    )
+
+    r = load_csv(report)
+    assert len(r.typed) == 4
+    assert r.types["order_date"] == "datetime"
+    assert r.types["total_amount"] == "numeric"
+    assert r.types["transaction"] == "categorical"
+    codes = {w["code"] for w in r.warnings}
+    assert "PREAMBLE_SKIPPED" in codes
+    assert "FOOTER_SKIPPED" in codes
+    assert float(r.typed["total_amount"].sum()) == pytest.approx(24703.0)

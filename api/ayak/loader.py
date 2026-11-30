@@ -23,7 +23,20 @@ MAX_ROWS = 100_000
 ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")  # latin-1 never fails: it is the last resort
 NA_TOKENS = {"", "na", "n/a", "nan", "null", "none", "-", "--"}
 TYPE_THRESHOLD = 0.95  # share of non-missing values that must parse to claim a type
-DATE_FORMATS = ("%d/%m/%Y", "%d-%m-%Y", "%d.%m.%Y", "%d/%m/%y", "%m/%d/%Y", "%m-%d-%Y")
+DATE_FORMATS = (
+    "%d/%m/%Y",
+    "%d-%m-%Y",
+    "%d.%m.%Y",
+    "%d/%m/%y",
+    "%m/%d/%Y",
+    "%m-%d-%Y",
+    "%Y/%m/%d",
+    "%a, %b %d, %Y",
+    "%b %d, %Y",
+    "%d %b %Y",
+    "%d %B %Y",
+    "%B %d, %Y",
+)
 
 
 @dataclass
@@ -51,9 +64,97 @@ def decode_bytes(raw: bytes) -> tuple[str, str]:
 
 def sniff_delimiter(text: str) -> str:
     try:
-        return csv.Sniffer().sniff(text[:4096], delimiters=",;\t|").delimiter
+        return csv.Sniffer().sniff(text[:8192], delimiters=",;\t|").delimiter
     except csv.Error:
         return ","
+
+
+def _looks_like_header(row: list[str]) -> bool:
+    non_empty = [c.strip() for c in row if c.strip()]
+    if len(non_empty) < 2:
+        return False
+    text_like = sum(1 for c in non_empty if _clean_number_text(c) is None)
+    return text_like / len(non_empty) >= 0.5
+
+
+def detect_and_strip_preamble(text: str, sep: str) -> tuple[str, list[dict[str, Any]]]:
+    """Skip report metadata/title lines above the real table header when unambiguous."""
+    try:
+        reader = csv.reader(io.StringIO(text), delimiter=sep, skipinitialspace=True)
+        sample: list[tuple[int, list[str]]] = []
+        while len(sample) < 60:
+            start_line = reader.line_num  # 0-based line index where next record starts
+            row = next(reader, None)
+            if row is None:
+                break
+            if any(cell.strip() for cell in row):
+                sample.append((start_line, row))
+    except csv.Error:
+        return text, []
+
+    if len(sample) < 3:
+        return text, []
+
+    first_width = len(sample[0][1])
+    width_counts: dict[int, int] = {}
+    for _, row in sample:
+        w = len(row)
+        width_counts[w] = width_counts.get(w, 0) + 1
+
+    # Dominant wider table width: strictly wider than row 1, >= 3 cols, >= 50% of sampled rows
+    dom_width, dom_count = max(width_counts.items(), key=lambda kv: (kv[1], kv[0]))
+    if dom_width <= first_width or dom_width < 3 or dom_count < max(3, len(sample) // 2):
+        return text, []
+
+    for idx, (start_line, row) in enumerate(sample[:-1]):
+        if (
+            len(row) == dom_width
+            and len(sample[idx + 1][1]) == dom_width
+            and _looks_like_header(row)
+            and start_line > 0
+        ):
+            lines = text.splitlines(keepends=True)
+            sliced = "".join(lines[start_line:])
+            return sliced, [
+                {
+                    "code": "PREAMBLE_SKIPPED",
+                    "column": None,
+                    "message": (
+                        f"{start_line} baris metadata di atas tabel dilewati; "
+                        f"header dibaca mulai baris {start_line + 1}."
+                    ),
+                }
+            ]
+    return text, []
+
+
+_FOOTNOTE_PREFIX = ("*", "note", "catatan", "source", "sumber")
+
+
+def trim_trailing_footer(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
+    """Trim trailing all-empty rows and single-cell footnote rows at the end of report exports."""
+    trimmed = 0
+    ncols = len(df.columns)
+    while len(df) - trimmed > 1:
+        row = df.iloc[len(df) - 1 - trimmed]
+        if row.isna().all():
+            trimmed += 1
+            continue
+        if ncols >= 3 and pd.notna(row.iloc[0]) and row.iloc[1:].isna().all():
+            first_val = str(row.iloc[0]).strip()
+            if first_val.lower().startswith(_FOOTNOTE_PREFIX) or len(first_val) >= 40:
+                trimmed += 1
+                continue
+        break
+    if trimmed == 0:
+        return df, []
+    return df.iloc[:-trimmed].reset_index(drop=True), [
+        {
+            "code": "FOOTER_SKIPPED",
+            "column": None,
+            "message": f"{trimmed} baris kosong/catatan kaki di akhir berkas dilewati.",
+        }
+    ]
 
 
 def check_rectangular(text: str, sep: str) -> None:
@@ -398,6 +499,7 @@ def load_csv(raw_bytes: bytes) -> LoadResult:
         )
     text, encoding = decode_bytes(raw_bytes)
     sep = sniff_delimiter(text)
+    text, preamble_warnings = detect_and_strip_preamble(text, sep)
     check_rectangular(text, sep)
     try:
         df = pd.read_csv(
@@ -426,8 +528,10 @@ def load_csv(raw_bytes: bytes) -> LoadResult:
     df.columns = names
     df = df.astype("string").apply(lambda s: s.str.strip())
     df = df.mask(df.apply(lambda s: s.str.lower().isin(NA_TOKENS)))
+    df, footer_warnings = trim_trailing_footer(df)
     default_decimal = "," if sep == ";" else "."
-    typed, types, warnings = infer_types(df, default_decimal)
+    typed, types, infer_warnings = infer_types(df, default_decimal)
+    warnings = preamble_warnings + footer_warnings + infer_warnings
     return LoadResult(
         raw=df,
         typed=typed,
