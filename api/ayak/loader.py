@@ -47,6 +47,7 @@ class LoadResult:
     original_names: dict[str, str]
     meta: dict[str, Any]
     warnings: list[dict[str, Any]] = field(default_factory=list)
+    raw_unstripped: pd.DataFrame | None = None  # original strings before strip() for whitespace detection
 
 
 # ---------- bytes -> text ----------
@@ -507,7 +508,7 @@ def load_csv(raw_bytes: bytes) -> LoadResult:
             sep=sep,
             dtype=str,
             keep_default_na=False,
-            skipinitialspace=True,
+            skipinitialspace=False,
             index_col=False,
         )
     except (pd.errors.ParserError, pd.errors.EmptyDataError, csv.Error, ValueError) as e:
@@ -526,14 +527,21 @@ def load_csv(raw_bytes: bytes) -> LoadResult:
         )
     names, original = normalize_columns(df.columns)
     df.columns = names
-    df = df.astype("string").apply(lambda s: s.str.strip())
-    df = df.mask(df.apply(lambda s: s.str.lower().isin(NA_TOKENS)))
+    raw_str = df.astype("string")
+    stripped = raw_str.apply(lambda s: s.str.strip())
+    na_mask = stripped.apply(lambda s: s.str.lower().isin(NA_TOKENS))
+    df_unstripped = raw_str.mask(na_mask)
+    df = stripped.mask(na_mask)
+    rows_before_footer = len(df)
     df, footer_warnings = trim_trailing_footer(df)
+    if len(df) < rows_before_footer:
+        df_unstripped = df_unstripped.iloc[: len(df)].reset_index(drop=True)
     default_decimal = "," if sep == ";" else "."
     typed, types, infer_warnings = infer_types(df, default_decimal)
     warnings = preamble_warnings + footer_warnings + infer_warnings
     return LoadResult(
         raw=df,
+        raw_unstripped=df_unstripped,
         typed=typed,
         types=types,
         original_names=original,
