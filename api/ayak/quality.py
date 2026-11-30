@@ -29,6 +29,9 @@ MIXED_FORMAT_MIN_SHARE = 0.02
 MIXED_FORMAT_MIN_COVERAGE = 0.80
 OUTLIER_MIN_N = 20
 OUTLIER_MIN_COUNT = 3
+OUTLIER_MIN_DISTINCT = 20
+OUTLIER_MAX_SHARE = 0.05
+FEW_DISTINCT_MAX = 10
 DERIVED_MIN_N = 20
 DERIVED_MIN_ABS_R = 0.999
 DERIVED_MAX_RATIO_CV = 0.01
@@ -62,17 +65,17 @@ def _classify_number_pattern(raw_val: str) -> str | None:
     body = cleaned.lstrip("+-")
     has_c, has_d = "," in body, "." in body
     if has_c and has_d:
-        return "comma_decimal" if body.rfind(",") > body.rfind(".") else "dot_decimal"
+        return "comma_decimal" if body.rfind(",") > body.rfind(".") else "dot_decimal_grouped"
     if has_c:
         parts = body.split(",")
         if len(parts) > 2:
-            return "dot_decimal"
-        return "comma_decimal" if len(parts[-1]) != 3 else None
+            return "dot_decimal_grouped"
+        return "comma_decimal" if len(parts[-1]) != 3 else "comma_thousands"
     if has_d:
         parts = body.split(".")
         if len(parts) > 2:
             return "comma_decimal"
-        return "dot_decimal" if len(parts[-1]) != 3 else None
+        return "dot_decimal" if len(parts[-1]) != 3 else "dot_thousands"
     return "plain"
 
 
@@ -180,10 +183,11 @@ def quality_report(
                 "column": empty_cols[0] if len(empty_cols) == 1 else None,
                 "count": len(empty_cols),
                 "share": round(len(empty_cols) / n_cols, 4),
+                "unit": "kolom",
                 "message": (
-                    f"Kolom '{empty_cols[0]}' kosong seluruhnya."
+                    f"Kolom '{empty_cols[0]}' kosong seluruhnya (1 dari {fmt_id(n_cols)} kolom)."
                     if len(empty_cols) == 1
-                    else f"Ada {fmt_id(len(empty_cols))} kolom yang kosong seluruhnya."
+                    else f"Ada {fmt_id(len(empty_cols))} dari {fmt_id(n_cols)} kolom yang kosong seluruhnya."
                 ),
                 "fix": fix,
                 "details": {"columns": empty_cols},
@@ -280,7 +284,7 @@ def quality_report(
                     }
                 )
 
-            # 3. Case variants (after strip, grouped by casefold + accent-folded)
+            # 3. Case variants (R12: count = rows that will change, not total group members)
             if col_type in ("categorical", "text"):
                 val_counts = stripped_raw.value_counts()
                 groups: dict[str, dict[str, int]] = {}
@@ -289,9 +293,18 @@ def quality_report(
                     groups.setdefault(key, {})[str(val_str)] = int(cnt)
                 variant_groups = {k: v for k, v in groups.items() if len(v) >= 2}
                 if variant_groups:
-                    affected_rows = sum(sum(v.values()) for v in variant_groups.values())
-                    example_group = next(iter(variant_groups.values()))
-                    sample_forms = ", ".join(f"'{k}'" for k in list(example_group.keys())[:3])
+                    changed_rows = 0
+                    all_sample_forms: list[str] = []
+                    for forms in variant_groups.values():
+                        canonical = max(forms.items(), key=lambda kv: (kv[1], kv[0]))[0]
+                        changed_rows += sum(c for form, c in forms.items() if form != canonical)
+                        sorted_forms = sorted(forms.items(), key=lambda kv: (-kv[1], kv[0]))
+                        for form, _ in sorted_forms:
+                            all_sample_forms.append(form)
+                    total_forms = sum(len(v) for v in variant_groups.values())
+                    n_values = len(variant_groups)
+                    shown_forms = [f"'{f}'" for f in all_sample_forms[:3]]
+                    sample_str = ", ".join(shown_forms) + (", …" if total_forms > 3 else "")
                     fix = {
                         "fix": "normalize_case_variants",
                         "params": {"column": col, "canonical": "most_common"},
@@ -302,8 +315,9 @@ def quality_report(
                         .step(
                             "Kelompokkan varian huruf",
                             f"Setelah trim dan menyamakan huruf besar/kecil serta aksen, ditemukan "
-                            f"{fmt_id(len(variant_groups))} kelompok varian di '{col}' "
-                            f"(contoh: {sample_forms}) mencakup {fmt_id(affected_rows)} baris.",
+                            f"{fmt_id(total_forms)} penulisan untuk {fmt_id(n_values)} nilai di '{col}' "
+                            f"(contoh: {sample_str}); {fmt_id(changed_rows)} baris berbeda dari "
+                            "bentuk paling sering dan akan diseragamkan.",
                         )
                         .rows(n_raw)
                         .exclude("nilai kosong", n_rows - n_raw)
@@ -314,14 +328,21 @@ def quality_report(
                             "code": "case_variants",
                             "severity": "warning",
                             "column": col,
-                            "count": affected_rows,
-                            "share": round(affected_rows / n_rows, 4),
+                            "count": changed_rows,
+                            "share": round(changed_rows / n_raw, 4),
+                            "unit": "baris",
                             "message": (
-                                f"Kolom '{col}' punya {fmt_id(len(variant_groups))} kelompok varian huruf "
-                                f"({sample_forms}) pada {fmt_id(affected_rows)} baris."
+                                f"Kolom '{col}' punya {fmt_id(total_forms)} penulisan untuk "
+                                f"{fmt_id(n_values)} nilai ({sample_str}); "
+                                f"{fmt_id(changed_rows)} baris akan diseragamkan."
                             ),
                             "fix": fix,
-                            "details": {"groups": len(variant_groups), "variants": variant_groups},
+                            "details": {
+                                "groups": n_values,
+                                "rawForms": total_forms,
+                                "changedRows": changed_rows,
+                                "variants": variant_groups,
+                            },
                             "explain": exp.to_dict(),
                         }
                     )
@@ -375,13 +396,9 @@ def quality_report(
                         }
                     )
 
-            # 5. Mixed number formats (comma_decimal vs dot_decimal, each >=2% of non-missing)
-            if (
-                col_type != "datetime"
-                and n_raw >= 5
-                and stripped_raw.str.contains(",", regex=False).any()
-                and stripped_raw.str.contains(".", regex=False).any()
-            ):
+            # 5. Mixed number formats (R10: >=2 distinct formats each >=2% of non-missing,
+            # excluding harmless standard float+int mix {"dot_decimal", "plain"})
+            if col_type != "datetime" and n_raw >= 5 and stripped_raw.str.contains(r"[.,]", regex=True).any():
                 vc_num = stripped_raw.value_counts()
                 num_buckets: dict[str, int] = {}
                 num_matched = 0
@@ -390,12 +407,16 @@ def quality_report(
                     if kind is not None:
                         c_int = int(cnt)
                         num_matched += c_int
-                        if kind in ("comma_decimal", "dot_decimal"):
-                            num_buckets[kind] = num_buckets.get(kind, 0) + c_int
+                        num_buckets[kind] = num_buckets.get(kind, 0) + c_int
                 sig_num = {
                     k: cnt for k, cnt in num_buckets.items() if (cnt / n_raw) >= MIXED_FORMAT_MIN_SHARE
                 }
-                if len(sig_num) >= 2 and (num_matched / n_raw) >= MIXED_FORMAT_MIN_COVERAGE:
+                is_harmless_float_int = set(sig_num.keys()) == {"dot_decimal", "plain"}
+                if (
+                    len(sig_num) >= 2
+                    and not is_harmless_float_int
+                    and (num_matched / n_raw) >= MIXED_FORMAT_MIN_COVERAGE
+                ):
                     sorted_counts = sorted(sig_num.values(), reverse=True)
                     minority_count = sum(sorted_counts[1:])
                     fix = {"fix": "unify_number_format", "params": {"column": col}}
@@ -403,9 +424,10 @@ def quality_report(
                         Explain()
                         .uses([col])
                         .step(
-                            "Periksa pemisah desimal mentah",
-                            f"Kolom '{col}' mencampur desimal koma dan desimal titik; "
-                            f"{fmt_id(minority_count)} baris memakai pola minoritas.",
+                            "Periksa pola angka mentah",
+                            f"Kolom '{col}' mencampur {fmt_id(len(sig_num))} format angka "
+                            f"({', '.join(sig_num.keys())}); {fmt_id(minority_count)} baris berbeda "
+                            "dari pola utama.",
                         )
                         .rows(n_raw)
                         .exclude("nilai kosong", n_rows - n_raw)
@@ -417,9 +439,10 @@ def quality_report(
                             "severity": "problem",
                             "column": col,
                             "count": minority_count,
-                            "share": round(minority_count / n_rows, 4),
+                            "share": round(minority_count / n_raw, 4),
+                            "unit": "baris",
                             "message": (
-                                f"Kolom '{col}' mencampur format angka koma dan titik "
+                                f"Kolom '{col}' mencampur {fmt_id(len(sig_num))} format angka "
                                 f"({fmt_id(minority_count)} baris berbeda dari pola utama)."
                             ),
                             "fix": fix,
@@ -461,52 +484,90 @@ def quality_report(
                     }
                 )
 
-        # 7. Outliers (1.5 * IQR, n >= 20, count >= 3; report only, fix=None per D19)
+        # 7. Outliers (R11: 1.5*IQR only when >=20 distinct values AND outliers <=5% of non-null)
         if col_type == "numeric":
             num_s = t_series.dropna()
             n_num = int(len(num_s))
             if n_num >= OUTLIER_MIN_N:
-                q1 = float(num_s.quantile(0.25))
-                q3 = float(num_s.quantile(0.75))
-                iqr = q3 - q1
-                if iqr > 0:
-                    lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
-                    out_count = int(((num_s < lo) | (num_s > hi)).sum())
-                    if out_count >= OUTLIER_MIN_COUNT:
+                n_distinct = int(num_s.nunique())
+                if n_distinct < OUTLIER_MIN_DISTINCT:
+                    if 2 <= n_distinct <= FEW_DISTINCT_MAX:
                         exp = (
                             Explain()
                             .uses([col])
                             .step(
-                                "Hitung batas 1,5×IQR",
-                                f"Q1 = {fmt_id(q1)}, Q3 = {fmt_id(q3)}, IQR = {fmt_id(iqr)}; "
-                                f"batas wajar [{fmt_id(lo)} .. {fmt_id(hi)}]. "
-                                f"Ditemukan {fmt_id(out_count)} nilai di luar rentang.",
+                                "Hitung nilai unik kolom angka",
+                                f"Dari {fmt_id(n_num)} baris terisi pada '{col}', hanya ada "
+                                f"{fmt_id(n_distinct)} nilai berbeda (batas kategori diskret ≤ "
+                                f"{fmt_id(FEW_DISTINCT_MAX)}).",
                             )
                             .rows(n_num)
                             .exclude("nilai kosong", n_rows - n_num)
                         )
                         issues.append(
                             {
-                                "id": _stable_id("outliers", col),
-                                "code": "outliers",
+                                "id": _stable_id("few_distinct_values", col),
+                                "code": "few_distinct_values",
                                 "severity": "info",
                                 "column": col,
-                                "count": out_count,
-                                "share": round(out_count / n_rows, 4),
+                                "count": n_distinct,
+                                "share": round(n_distinct / n_num, 4),
+                                "unit": "nilai unik",
                                 "message": (
-                                    f"Ada {fmt_id(out_count)} nilai ekstrem (outlier) di kolom '{col}' "
-                                    f"di luar rentang {fmt_id(lo)}–{fmt_id(hi)}. Periksa dulu."
+                                    f"Kolom '{col}' hanya punya {fmt_id(n_distinct)} nilai berbeda; "
+                                    "mungkin lebih cocok dibaca sebagai kategori."
                                 ),
                                 "fix": None,
-                                "details": {
-                                    "q1": round(q1, 4),
-                                    "q3": round(q3, 4),
-                                    "low": round(lo, 4),
-                                    "high": round(hi, 4),
-                                },
+                                "details": {"distinct": n_distinct},
                                 "explain": exp.to_dict(),
                             }
                         )
+                else:
+                    q1 = float(num_s.quantile(0.25))
+                    q3 = float(num_s.quantile(0.75))
+                    iqr = q3 - q1
+                    if iqr > 0:
+                        lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+                        out_count = int(((num_s < lo) | (num_s > hi)).sum())
+                        out_share = out_count / n_num
+                        if out_count >= OUTLIER_MIN_COUNT and out_share <= OUTLIER_MAX_SHARE:
+                            exp = (
+                                Explain()
+                                .uses([col])
+                                .step(
+                                    "Hitung batas 1,5×IQR",
+                                    f"Q1 = {fmt_id(q1)}, Q3 = {fmt_id(q3)}, IQR = {fmt_id(iqr)}; "
+                                    f"batas wajar [{fmt_id(lo)} .. {fmt_id(hi)}]. "
+                                    f"Ditemukan {fmt_id(out_count)} nilai di luar rentang "
+                                    f"({fmt_id(out_share * 100)}% dari {fmt_id(n_num)} baris terisi).",
+                                )
+                                .rows(n_num)
+                                .exclude("nilai kosong", n_rows - n_num)
+                            )
+                            issues.append(
+                                {
+                                    "id": _stable_id("outliers", col),
+                                    "code": "outliers",
+                                    "severity": "info",
+                                    "column": col,
+                                    "count": out_count,
+                                    "share": round(out_share, 4),
+                                    "unit": "baris",
+                                    "message": (
+                                        f"Ada {fmt_id(out_count)} nilai ekstrem (outlier) di kolom "
+                                        f"'{col}' di luar rentang {fmt_id(lo)}–{fmt_id(hi)}. "
+                                        "Periksa dulu."
+                                    ),
+                                    "fix": None,
+                                    "details": {
+                                        "q1": round(q1, 4),
+                                        "q3": round(q3, 4),
+                                        "low": round(lo, 4),
+                                        "high": round(hi, 4),
+                                    },
+                                    "explain": exp.to_dict(),
+                                }
+                            )
 
         # 8. Constant column (1 unique non-null value, >= 2 rows)
         n_non_null = int(t_series.notna().sum())
@@ -537,25 +598,26 @@ def quality_report(
                 }
             )
 
-        # 9. ID-like column (unique ratio > 0.95 on deduplicated non-empty rows)
+        # 9. ID-like column (R12: share computed against filled rows in current view)
         col_issue_codes = {i["code"] for i in issues if i["column"] == col}
         is_id_col = not (col_issue_codes & {"mixed_date_formats", "mixed_number_formats"}) and _is_id_like(
             dedup_non_empty[col], col_type, col_name=col
         )
         if is_id_col:
             id_like_cols.append(col)
-            uniq_n = int(dedup_non_empty[col].nunique(dropna=True))
-            denom = int(dedup_non_empty[col].notna().sum())
+            uniq_n = int(t_series.nunique(dropna=True))
+            denom = int(t_series.notna().sum())
+            share_id = round(uniq_n / denom, 4) if denom > 0 else 0.0
             exp = (
                 Explain()
                 .uses([col])
                 .step(
                     "Periksa rasio keunikan",
-                    f"{fmt_id(uniq_n)} dari {fmt_id(denom)} baris unik berbeda "
-                    f"({fmt_id((uniq_n / denom) * 100)}%); ditandai seperti ID.",
+                    f"{fmt_id(uniq_n)} nilai unik dari {fmt_id(denom)} baris terisi "
+                    f"({fmt_id(share_id * 100)}%); ditandai seperti ID.",
                 )
                 .rows(denom)
-                .exclude("duplikat atau kosong", n_rows - denom)
+                .exclude("nilai kosong", n_rows - denom)
             )
             issues.append(
                 {
@@ -564,10 +626,12 @@ def quality_report(
                     "severity": "info",
                     "column": col,
                     "count": uniq_n,
-                    "share": round(uniq_n / denom, 4),
+                    "share": share_id,
+                    "unit": "baris",
                     "message": (
-                        f"Kolom '{col}' hampir seluruhnya unik (seperti ID) "
-                        "dan tidak dimasukkan ke temuan otomatis."
+                        f"Kolom '{col}' hampir seluruhnya unik ({fmt_id(uniq_n)} dari "
+                        f"{fmt_id(denom)} baris terisi, seperti ID) dan tidak dimasukkan ke "
+                        "temuan otomatis."
                     ),
                     "fix": None,
                     "explain": exp.to_dict(),
@@ -705,6 +769,8 @@ def quality_report(
                             }
                         )
 
+    for iss in issues:
+        iss.setdefault("unit", "baris")
     issues.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), -int(x["count"]), x["column"] or ""))
     return {
         "summary": {"rows": n_rows, "columns": n_cols, "completenessPct": comp},

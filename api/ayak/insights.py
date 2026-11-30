@@ -25,7 +25,13 @@ import pandas as pd
 
 from . import analyzer
 from .explain import Explain, fmt_id
-from .quality import DERIVED_MIN_ABS_R, OUTLIER_MIN_COUNT, OUTLIER_MIN_N
+from .quality import (
+    DERIVED_MIN_ABS_R,
+    OUTLIER_MAX_SHARE,
+    OUTLIER_MIN_COUNT,
+    OUTLIER_MIN_DISTINCT,
+    OUTLIER_MIN_N,
+)
 
 MAX_INSIGHTS = 8
 TREND_MIN_PERIODS = 6
@@ -40,6 +46,7 @@ TOP_CAT_TOP3_SHARE = 0.80
 DOMINANT_VALUE_SHARE = 0.90
 CORR_MIN_N = 30
 CORR_MIN_ABS_R = 0.70
+CORR_OUTLIER_DIFF = 0.20
 CORR_MAX_PAIRS = 3
 MISSING_INSIGHT_SHARE = 0.20
 
@@ -333,11 +340,11 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
-    # 4. Outliers: 1.5*IQR, n >= 20, >= 3 rows
+    # 4. Outliers (R11: 1.5*IQR only when >=20 distinct values AND outliers <=5% of non-null)
     for ncol in num_cols_by_count:
         s = df[ncol].dropna()
         n_valid = int(len(s))
-        if n_valid < OUTLIER_MIN_N:
+        if n_valid < OUTLIER_MIN_N or int(s.nunique()) < OUTLIER_MIN_DISTINCT:
             continue
         q1 = float(s.quantile(0.25))
         q3 = float(s.quantile(0.75))
@@ -346,8 +353,8 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
             continue
         lo, hi = q1 - 1.5 * iqr, q3 + 1.5 * iqr
         out_cnt = int(((s < lo) | (s > hi)).sum())
-        if out_cnt >= OUTLIER_MIN_COUNT:
-            share = out_cnt / n_valid
+        share = out_cnt / n_valid
+        if out_cnt >= OUTLIER_MIN_COUNT and share <= OUTLIER_MAX_SHARE:
             exp = (
                 Explain()
                 .uses([ncol])
@@ -384,10 +391,10 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
-    # 5. Strong correlation (R4: exclude |r| >= 0.999 derived/duplicate pairs; format r to 2 decimals)
+    # 5. Strong correlation (R4: exclude |r| >= 0.999; R13: compare Pearson vs Spearman)
     if len(num_cols) >= 2:
         corr_matrix = df[num_cols].corr(numeric_only=True)
-        corr_candidates: list[tuple[float, str, str, float, int]] = []
+        corr_candidates: list[tuple[float, str, str, float, float, int]] = []
         for i, c1 in enumerate(num_cols):
             for c2 in num_cols[i + 1 :]:
                 raw_r = corr_matrix.loc[c1, c2]
@@ -400,19 +407,35 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 n_pair = int(len(pair))
                 if n_pair < CORR_MIN_N:
                     continue
-                corr_candidates.append((abs_r, c1, c2, float(raw_r), n_pair))
+                raw_rho = pair[c1].rank().corr(pair[c2].rank())
+                rho_val = float(raw_rho) if not pd.isna(raw_rho) else float(raw_r)
+                corr_candidates.append((abs_r, c1, c2, float(raw_r), rho_val, n_pair))
 
         corr_candidates.sort(key=lambda x: (-x[0], x[1], x[2]))
-        for abs_r, c1, c2, r_val, n_pair in corr_candidates[:CORR_MAX_PAIRS]:
+        for abs_r, c1, c2, r_val, rho_val, n_pair in corr_candidates[:CORR_MAX_PAIRS]:
             sign = "searah (positif)" if r_val > 0 else "berlawanan (negatif)"
             r_str = _fmt_r(r_val)
+            rho_str = _fmt_r(rho_val)
+            outlier_pulled = abs(r_val - rho_val) >= CORR_OUTLIER_DIFF
+            if outlier_pulled:
+                detail_corr = (
+                    f"Kolom '{c1}' dan '{c2}' bergerak {sign} (Pearson r = {r_str}, "
+                    f"Spearman ρ = {rho_str}, n = {fmt_id(n_pair)}; dipengaruhi nilai ekstrem). "
+                    "Catatan: korelasi bukan sebab-akibat."
+                )
+            else:
+                detail_corr = (
+                    f"Kolom '{c1}' dan '{c2}' bergerak {sign} (Pearson r = {r_str}, "
+                    f"n = {fmt_id(n_pair)}). Catatan: korelasi bukan sebab-akibat."
+                )
             exp = (
                 Explain()
                 .uses([c1, c2])
                 .step(
-                    "Hitung korelasi Pearson",
+                    "Hitung korelasi Pearson dan Spearman",
                     f"Dari {fmt_id(n_pair)} baris berpasangan terisi antara '{c1}' dan '{c2}', "
-                    f"diperoleh r = {r_str}.",
+                    f"diperoleh Pearson r = {r_str} dan Spearman ρ = {rho_str}"
+                    + (" (selisih ≥ 0,20, dipengaruhi nilai ekstrem)." if outlier_pulled else "."),
                 )
                 .rows(n_pair)
                 .exclude(f"nilai {c1} atau {c2} kosong", n_rows - n_pair)
@@ -424,11 +447,15 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                     "column": c1,
                     "strength": round(abs_r, 4),
                     "title": f"Korelasi kuat: {c1} & {c2}",
-                    "detail": (
-                        f"Kolom '{c1}' dan '{c2}' bergerak {sign} (Pearson r = {r_str}, "
-                        f"n = {fmt_id(n_pair)}). Catatan: korelasi bukan sebab-akibat."
-                    ),
-                    "evidence": {"columnA": c1, "columnB": c2, "r": round(r_val, 4), "n": n_pair},
+                    "detail": detail_corr,
+                    "evidence": {
+                        "columnA": c1,
+                        "columnB": c2,
+                        "r": round(r_val, 4),
+                        "rSpearman": round(rho_val, 4),
+                        "outlierInfluenced": outlier_pulled,
+                        "n": n_pair,
+                    },
                     "chartRequest": {"type": "histogram", "x": c1},
                     "explain": exp.to_dict(),
                 }

@@ -50,7 +50,8 @@ def test_berantakan_fixture_matches_ground_truth_exactly() -> None:
 
     cv = by_key[("case_variants", "kota")]
     assert cv["details"]["groups"] == truth["caseVariants"]["kota"]["groups"]
-    assert cv["count"] == truth["caseVariants"]["kota"]["rows"]
+    # R12: count reports rows that will change (25: 15 'jakarta' + 10 'JAKARTA'), not all 50 group members
+    assert cv["count"] == 25
     assert cv["details"]["variants"]["jakarta"] == truth["caseVariants"]["kota"]["variants"]
 
     assert by_key[("mixed_date_formats", "tanggal")]["count"] == truth["mixedDateFormats"]["tanggal"]
@@ -97,25 +98,25 @@ def test_quality_edge_cases_and_boundaries() -> None:
     by_code = {i["code"]: i for i in rep_ws["issues"]}
     assert by_code["whitespace"]["count"] == 1
     assert by_code["case_variants"]["details"]["groups"] == 1
-    assert by_code["case_variants"]["count"] == 2
+    assert by_code["case_variants"]["count"] == 1  # R12: 1 row changes to canonical form
 
-    # Outliers boundary: n=19 (suppressed) vs n=20 with 3 outliers (reported) vs 2 outliers (suppressed)
-    base16 = [50.0] * 8 + [52.0] * 8
-    df19 = pd.DataFrame({"x": base16 + [500.0, 600.0, 700.0]})
+    # Outliers boundary (R11: >=20 distinct, >=3 outliers, <=5% share)
+    base57 = np.linspace(50.0, 60.0, 57).tolist()
+    df19 = pd.DataFrame({"x": np.linspace(50.0, 60.0, 16).tolist() + [500.0, 600.0, 700.0]})
     assert "outliers" not in {
         i["code"] for i in quality_report(df19.astype("string"), df19, {"x": "numeric"})["issues"]
     }
 
-    df20_2 = pd.DataFrame({"x": base16 + [51.0, 51.0, 500.0, 600.0]})
+    df60_2 = pd.DataFrame({"x": np.linspace(50.0, 60.0, 58).tolist() + [500.0, 600.0]})
     assert "outliers" not in {
-        i["code"] for i in quality_report(df20_2.astype("string"), df20_2, {"x": "numeric"})["issues"]
+        i["code"] for i in quality_report(df60_2.astype("string"), df60_2, {"x": "numeric"})["issues"]
     }
 
-    df20_3 = pd.DataFrame({"x": base16 + [51.0, 500.0, 600.0, 700.0]})
-    out20 = {
-        i["code"]: i for i in quality_report(df20_3.astype("string"), df20_3, {"x": "numeric"})["issues"]
+    df60_3 = pd.DataFrame({"x": base57 + [500.0, 600.0, 700.0]})
+    out60 = {
+        i["code"]: i for i in quality_report(df60_3.astype("string"), df60_3, {"x": "numeric"})["issues"]
     }
-    assert out20["outliers"]["count"] == 3
+    assert out60["outliers"]["count"] == 3
 
     # Mixed date formats boundary: 1/100 (1%, suppressed) vs 2/100 (2%, reported)
     dates_1pct = ["15/01/2024"] * 99 + ["2024-01-15"]

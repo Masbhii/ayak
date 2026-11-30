@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
 
 import numpy as np
@@ -326,17 +327,42 @@ def aggregate_by_time(
     }
 
 
-def histogram_bins(df: pd.DataFrame, col: str, max_bins: int = 40) -> dict[str, Any]:
+HIST_SKEW_BIN_SHARE = 0.90
+
+
+def histogram_bins(
+    df: pd.DataFrame,
+    col: str,
+    max_bins: int = 40,
+    trim_top_pct: float | None = None,
+) -> dict[str, Any]:
     s = df[col].dropna().astype(float)
     if s.empty:
         raise AppError("NO_DATA", "Kolom ini tidak punya nilai pada data saat ini.")
+    hidden_top = 0
+    if trim_top_pct is not None and trim_top_pct > 0:
+        n_total = len(s)
+        k = int(math.ceil(n_total * (trim_top_pct / 100.0)))
+        k = min(k, max(0, n_total - 1))
+        if k > 0:
+            s = s.sort_values(kind="mergesort").iloc[:-k]
+            hidden_top = k
     counts, edges = np.histogram(s, bins="auto")
     if len(counts) > max_bins:
         counts, edges = np.histogram(s, bins=max_bins)
+    plotted = int(len(s))
+    max_bin = int(max(counts)) if len(counts) > 0 else 0
+    skew_hint = (
+        "Sebagian besar nilai ada di satu rentang; coba potong 1% teratas."
+        if (plotted > 0 and hidden_top == 0 and (max_bin / plotted) > HIST_SKEW_BIN_SHARE)
+        else None
+    )
     return {
         "bins": [
             {"start": float(edges[i]), "end": float(edges[i + 1]), "count": int(counts[i])}
             for i in range(len(counts))
         ],
-        "total": int(len(s)),
+        "total": plotted,
+        "hiddenTopCount": hidden_top,
+        "skewHint": skew_hint,
     }

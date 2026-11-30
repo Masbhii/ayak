@@ -134,22 +134,36 @@ def build_chart(df: pd.DataFrame, types: dict[str, Any], req: dict[str, Any]) ->
 
     if kind == "histogram":
         miss_x = int(filtered[x].isna().sum())
-        used = n_after_filter - miss_x
-        hist = analyzer.histogram_bins(filtered, x)
+        trim_top_pct = req.get("trimTopPct")
+        if trim_top_pct is None:
+            trim_top_pct = req.get("trim_top_pct")
+        log_scale = bool(req.get("logScale") or req.get("log_scale") or False)
+        hist = analyzer.histogram_bins(filtered, x, trim_top_pct=trim_top_pct)
+        hidden_top = int(hist.get("hiddenTopCount", 0))
+        used = int(hist["total"])
         lo = hist["bins"][0]["start"]
         hi = hist["bins"][-1]["end"]
-        exp.uses([x]).exclude(f"nilai {x} kosong", miss_x).rows(used)
+        exp.uses([x]).exclude(f"nilai {x} kosong", miss_x)
+        if hidden_top > 0 and trim_top_pct:
+            exp.exclude(f"potong {fmt_id(float(trim_top_pct))}% teratas (tampilan)", hidden_top)
+        exp.rows(used)
         if filter_descs:
             exp.step(
                 "Terapkan filter",
                 f"Menyaring dari {fmt_id(total_view_rows)} menjadi {fmt_id(n_after_filter)} baris.",
+            )
+        if hidden_top > 0 and trim_top_pct:
+            exp.step(
+                "Potong nilai tertinggi untuk tampilan",
+                f"Menyembunyikan {fmt_id(hidden_top)} nilai tertinggi ({fmt_id(float(trim_top_pct))}% "
+                "teratas) tanpa mengubah data asli.",
             )
         exp.step(
             "Bagi rentang menjadi bin",
             f"Membagi {fmt_id(used)} nilai '{x}' (rentang {fmt_id(lo)}–{fmt_id(hi)}) "
             f"menjadi {fmt_id(len(hist['bins']))} bin (aturan otomatis, maks. 40 bin).",
         )
-        return {**base, **hist, "explain": exp.to_dict()}
+        return {**base, **hist, "logScale": log_scale, "explain": exp.to_dict()}
 
     y = None if agg == "count" else _col(filtered, types, req.get("y"), y_want or "numeric", "Y")
     miss_x = int(filtered[x].isna().sum())

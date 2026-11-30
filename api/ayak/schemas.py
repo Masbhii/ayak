@@ -105,6 +105,8 @@ class ChartRequest(CamelModel):
     agg: Literal["sum", "mean", "median", "count"] = "sum"
     freq: Literal["day", "week", "month"] = "month"
     top_n: int = 15
+    trim_top_pct: float | None = None
+    log_scale: bool = False
     filters: ChartFilters | None = None
 
 

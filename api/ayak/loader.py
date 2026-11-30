@@ -78,7 +78,7 @@ def _looks_like_header(row: list[str]) -> bool:
     return text_like / len(non_empty) >= 0.5
 
 
-def detect_and_strip_preamble(text: str, sep: str) -> tuple[str, list[dict[str, Any]]]:
+def detect_and_strip_preamble(text: str, sep: str) -> tuple[str, list[dict[str, Any]], int]:
     """Skip report metadata/title lines above the real table header when unambiguous."""
     try:
         reader = csv.reader(io.StringIO(text), delimiter=sep, skipinitialspace=True)
@@ -91,10 +91,10 @@ def detect_and_strip_preamble(text: str, sep: str) -> tuple[str, list[dict[str, 
             if any(cell.strip() for cell in row):
                 sample.append((start_line, row))
     except csv.Error:
-        return text, []
+        return text, [], 0
 
     if len(sample) < 3:
-        return text, []
+        return text, [], 0
 
     first_width = len(sample[0][1])
     width_counts: dict[int, int] = {}
@@ -105,7 +105,7 @@ def detect_and_strip_preamble(text: str, sep: str) -> tuple[str, list[dict[str, 
     # Dominant wider table width: strictly wider than row 1, >= 3 cols, >= 50% of sampled rows
     dom_width, dom_count = max(width_counts.items(), key=lambda kv: (kv[1], kv[0]))
     if dom_width <= first_width or dom_width < 3 or dom_count < max(3, len(sample) // 2):
-        return text, []
+        return text, [], 0
 
     for idx, (start_line, row) in enumerate(sample[:-1]):
         if (
@@ -116,74 +116,120 @@ def detect_and_strip_preamble(text: str, sep: str) -> tuple[str, list[dict[str, 
         ):
             lines = text.splitlines(keepends=True)
             sliced = "".join(lines[start_line:])
-            return sliced, [
-                {
-                    "code": "PREAMBLE_SKIPPED",
-                    "column": None,
-                    "message": (
-                        f"{start_line} baris metadata di atas tabel dilewati; "
-                        f"header dibaca mulai baris {start_line + 1}."
-                    ),
-                }
-            ]
-    return text, []
+            return (
+                sliced,
+                [
+                    {
+                        "code": "PREAMBLE_SKIPPED",
+                        "column": None,
+                        "message": (
+                            f"{start_line} baris metadata di atas tabel dilewati; "
+                            f"header dibaca mulai baris {start_line + 1}."
+                        ),
+                    }
+                ],
+                start_line,
+            )
+    return text, [], 0
 
 
 _FOOTNOTE_PREFIX = ("*", "note", "catatan", "source", "sumber")
+FOOTER_MAX_NON_EMPTY_CELLS = 2
 
 
-def trim_trailing_footer(df: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, Any]]]:
-    """Trim trailing all-empty rows and single-cell footnote rows at the end of report exports."""
-    trimmed = 0
-    ncols = len(df.columns)
-    while len(df) - trimmed > 1:
-        row = df.iloc[len(df) - 1 - trimmed]
-        if row.isna().all():
-            trimmed += 1
-            continue
-        if ncols >= 3 and pd.notna(row.iloc[0]) and row.iloc[1:].isna().all():
-            first_val = str(row.iloc[0]).strip()
-            if first_val.lower().startswith(_FOOTNOTE_PREFIX) or len(first_val) >= 40:
-                trimmed += 1
-                continue
-        break
-    if trimmed == 0:
-        return df, []
-    return df.iloc[:-trimmed].reset_index(drop=True), [
-        {
-            "code": "FOOTER_SKIPPED",
-            "column": None,
-            "message": f"{trimmed} baris kosong/catatan kaki di akhir berkas dilewati.",
-        }
-    ]
+def _is_trailing_footer_row(row: list[str], expected_cols: int) -> bool:
+    """Return True if a tail row is completely empty, ragged with <=2 cells, or a padded footnote."""
+    non_empty = [c.strip() for c in row if c.strip()]
+    if len(non_empty) == 0:
+        return True
+    if len(row) != expected_cols and len(non_empty) <= FOOTER_MAX_NON_EMPTY_CELLS:
+        return True
+    if expected_cols >= 3 and len(row) == expected_cols and len(non_empty) == 1:
+        first_val = str(row[0]).strip()
+        if first_val and (first_val.lower().startswith(_FOOTNOTE_PREFIX) or len(first_val) >= 40):
+            return True
+    return False
 
 
-def check_rectangular(text: str, sep: str) -> None:
-    """pandas silently guesses an index when rows are longer than the header; we refuse instead."""
+def strip_footer_and_check_rectangular(
+    text: str,
+    sep: str,
+    line_offset: int = 0,
+) -> tuple[str, list[dict[str, Any]]]:
+    """Strip trailing empty/ragged/padded footer rows, then verify rectangular data block (R9).
+
+    Reports true 1-based file line numbers in CSV_PARSE_FAILED without exposing row content (D24).
+    """
+    lines = text.splitlines(keepends=True)
     try:
-        reader = csv.reader(io.StringIO(text), delimiter=sep, skipinitialspace=True)
+        reader = csv.reader(io.StringIO(text), delimiter=sep, skipinitialspace=False)
         header = next(reader, None) or []
-        bad: list[int] = []
-        for record_no, row in enumerate(reader, start=2):
-            if row and len(row) != len(header):
-                bad.append(record_no)
-                if len(bad) == 5:
-                    break
+        expected_cols = len(header)
+        records: list[tuple[int, list[str], int]] = []
+        while True:
+            rec_start_0 = reader.line_num
+            row = next(reader, None)
+            if row is None:
+                break
+            records.append((line_offset + rec_start_0 + 1, row, reader.line_num))
     except csv.Error as e:
         raise AppError(
             "CSV_PARSE_FAILED",
             "Struktur CSV tidak valid.",
             details={"reason": str(e)[:200]},
         ) from e
+
+    # Peel trailing footer lines (keeping at least 1 data row)
+    trimmed = 0
+    has_non_blank_footer = False
+    while len(records) - trimmed > 1:
+        _, row, _ = records[len(records) - 1 - trimmed]
+        if _is_trailing_footer_row(row, expected_cols):
+            if len(row) > 0:
+                has_non_blank_footer = True
+            trimmed += 1
+        else:
+            break
+
+    # Only strip & report footer if there was at least one actual footer/padded-empty row
+    footer_warnings: list[dict[str, Any]] = []
+    if trimmed > 0 and has_non_blank_footer:
+        kept_records = records[:-trimmed]
+        cutoff_line = kept_records[-1][2]
+        text = "".join(lines[:cutoff_line])
+        footer_warnings = [
+            {
+                "code": "FOOTER_SKIPPED",
+                "column": None,
+                "message": f"{trimmed} baris catatan kaki dilewati.",
+            }
+        ]
+    else:
+        kept_records = records
+
+    bad: list[int] = []
+    for file_line_no, row, _ in kept_records:
+        if row and len(row) != expected_cols:
+            bad.append(file_line_no)
+            if len(bad) == 5:
+                break
+
     if bad:
         raise AppError(
             "CSV_PARSE_FAILED",
             (
                 f"Jumlah kolom tidak konsisten pada baris {', '.join(map(str, bad))} "
-                f"(header punya {len(header)} kolom)."
+                f"(header punya {expected_cols} kolom). "
+                "Periksa apakah baris itu catatan kaki atau tanda kutip yang tidak ditutup."
             ),
-            details={"lines": bad, "expected": len(header)},
+            details={"lines": bad, "expected": expected_cols},
         )
+    return text, footer_warnings
+
+
+def check_rectangular(text: str, sep: str) -> None:
+    """Compatibility wrapper for direct unit tests."""
+    strip_footer_and_check_rectangular(text, sep, line_offset=0)
 
 
 # ---------- column names ----------
@@ -500,8 +546,8 @@ def load_csv(raw_bytes: bytes) -> LoadResult:
         )
     text, encoding = decode_bytes(raw_bytes)
     sep = sniff_delimiter(text)
-    text, preamble_warnings = detect_and_strip_preamble(text, sep)
-    check_rectangular(text, sep)
+    text, preamble_warnings, line_offset = detect_and_strip_preamble(text, sep)
+    text, footer_warnings = strip_footer_and_check_rectangular(text, sep, line_offset=line_offset)
     try:
         df = pd.read_csv(
             io.StringIO(text),
@@ -532,10 +578,6 @@ def load_csv(raw_bytes: bytes) -> LoadResult:
     na_mask = stripped.apply(lambda s: s.str.lower().isin(NA_TOKENS))
     df_unstripped = raw_str.mask(na_mask)
     df = stripped.mask(na_mask)
-    rows_before_footer = len(df)
-    df, footer_warnings = trim_trailing_footer(df)
-    if len(df) < rows_before_footer:
-        df_unstripped = df_unstripped.iloc[: len(df)].reset_index(drop=True)
     default_decimal = "," if sep == ";" else "."
     typed, types, infer_warnings = infer_types(df, default_decimal)
     warnings = preamble_warnings + footer_warnings + infer_warnings
