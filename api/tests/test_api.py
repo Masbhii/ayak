@@ -26,7 +26,7 @@ def test_happy_path_sample_through_all_endpoints() -> None:
 
     health = client.get("/api/v1/health")
     assert health.status_code == 200
-    assert health.json() == {"status": "ok", "version": "1.0.0"}
+    assert health.json() == {"status": "ok", "version": "1.1.0"}
     assert health.headers["x-content-type-options"] == "nosniff"
     assert health.headers["x-frame-options"] == "DENY"
     assert "x-request-id" in health.headers
