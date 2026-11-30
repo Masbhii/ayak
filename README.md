@@ -56,8 +56,31 @@ Seluruh antarmuka memakai komponen Animata (React + Tailwind + `motion`) dan `an
 
 ---
 
+## Data berantakan & "Cara menghitung"
+
+Ayak menguji deteksi kualitas data terhadap fixture berantakan dengan kunci jawaban (`api/tests/fixtures/berantakan.csv` & `berantakan.truth.json`, **10/10 kelas cacat terdeteksi tepat**, **0 false positive** pada `bersih.csv`). Tidak ada perbaikan otomatis—tiap isu menampilkan pratinjau dampak (`dryRun`) sebelum diterapkan dan tercatat di riwayat dengan tombol **Urungkan** / **Mulai ulang**.
+
+| Sebelum dibersihkan (`berantakan.csv`) | Sesudah perbaikan bertahap + Riwayat |
+|---|---|
+| ![Laporan kualitas sebelum dibersihkan](docs/screenshots/berantakan-before.png) | ![Laporan kualitas sesudah perbaikan dan riwayat](docs/screenshots/berantakan-after.png) |
+
+| Jenis isu yang dideteksi | Contoh | Perbaikan terpandu |
+|---|---|---|
+| Format tanggal / angka campuran | `15/01/2024` & `2024-01-15`; `1.234,56` & `1234.56` | Seragamkan dari teks mentah (`unify_date_format` / `unify_number_format`) |
+| Varian huruf & aksen | `Jakarta`, `jakarta`, `JAKARTA ` | Seragamkan ke bentuk terbanyak (`normalize_case_variants`) |
+| Spasi awal/akhir, duplikat, baris/kolom kosong | `"  Budi  "`, baris identik, kolom kosong penuh | `trim_whitespace`, `drop_duplicates`, `drop_empty_rows`, `drop_empty_columns` |
+| Nilai kosong tinggi (≥ 20% / ≥ 50%) | Kolom dengan banyak sel kosong | `fill_missing` (`median`/`mode`/`mean`/`constant`) atau `drop_rows_missing` |
+| Outlier (1,5×IQR), konstan, kolom ID | 5 nilai ekstrem pada `skor`, `kode_transaksi` | **Hanya dilaporkan** (tidak dihapus otomatis; kolom ID/konstan dikecualikan dari temuan) |
+
+Di bawah setiap statistik ringkasan, grafik, isu kualitas, langkah riwayat, dan **Temuan otomatis**, tersedia disclosure **"Cara menghitung"** yang dihasilkan langsung oleh kode penghitungnya (lengkap dengan jumlah baris dipakai vs dikecualikan dan tombol **Salin penjelasan**).
+
+![Temuan otomatis dan Cara menghitung](docs/screenshots/ringkasan-temuan.png)
+
+---
+
 ## Batasan
 
+- **Aturan sederhana, bukan analisis penuh:** Temuan otomatis memakai ambang deterministik tetap (tanpa ML; korelasi selalu disertai catatan bukan sebab-akibat); outlier hanya dilaporkan, tidak pernah dihapus otomatis; deteksi format tanggal/angka bergantung pada pola yang dikenal (D5/D6).
 - **Server gratis dapat tertidur:** Permintaan pertama setelah diam 15 menit bisa memakan waktu 30–60 detik (UI menampilkan banner bangun otomatis).
 - **Batas berkas:** Maksimal **10 MB** dan **100.000 baris** (ditolak dengan pesan jelas, tidak pernah dipotong diam-diam).
 - **Sesi sementara:** Data diproses di memori server saja (TTL 30 menit tanpa aktivitas, LRU maks. 20 dataset). Jika server restart, UI menawarkan unggah ulang satu klik dari berkas yang masih dipegang browser.

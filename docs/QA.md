@@ -107,3 +107,37 @@ Verified locally against `uvicorn ayak.main:app --host 127.0.0.1 --port 8000` wi
 [PASS] DELETE /datasets/a101b99c... -> 204
 All smoke checks passed in 0.35s.
 ```
+
+## 8. Update 1 (U1–U5): Ground-Truth Detection, 100k x 30 Benchmarks & Accessibility
+
+### a. Ground-Truth Match (`berantakan.csv` vs `berantakan.truth.json`)
+Verified in `api/tests/test_u1_quality_insights.py::test_berantakan_fixture_matches_ground_truth_exactly` (**10/10 defect classes exact match**):
+
+| Defect Class | `truth.json` | Observed | Status |
+|---|---|---|---|
+| Exact duplicates (`duplicates`) | 37 | 37 | EXACT |
+| Completely empty rows (`empty_rows`) | 3 | 3 | EXACT |
+| Completely empty column (`empty_columns`) | `catatan_kosong` | `catatan_kosong` | EXACT |
+| Whitespace (`nama` / `kota`) | 12 / 10 | 12 / 10 | EXACT |
+| Case variants (`kota`) | 1 group, 50 rows (`25/15/10`) | 1 group, 50 rows (`25/15/10`) | EXACT |
+| Mixed date formats (`tanggal`) | 60 minority rows | 60 | EXACT |
+| Mixed number formats (`harga`) | 60 minority rows | 60 | EXACT |
+| Outliers 1.5xIQR (`skor`, report-only) | 5 | 5 (`fix: null`) | EXACT |
+| Constant column (`mata_uang`) | `mata_uang` | `mata_uang` | EXACT |
+| ID-like column (`kode_transaksi`) | `kode_transaksi` | `kode_transaksi` | EXACT |
+
+- **False positives on `bersih.csv`:** 0 `warning`/`problem` issues (`test_zero_false_positives_on_bersih_and_sample`).
+- **False positives on `sample_penjualan.csv`:** 0 false `warning`/`problem` issues (only the real intentionally injected `duplicates` is flagged).
+- **E2E fix verification (`test_u2_pipeline_api.py`):** Applying every suggested fix on `berantakan.csv` eliminates all fixable issues in `GET /quality`, leaves `outliers` report-only, and promotes `tanggal` -> `datetime` and `harga` -> `numeric`.
+- **"Cara menghitung" verification (`test_u3_explain.py`):** `rowsUsed + sum(rowsExcluded) == view_rows` verified across summary, charts (filtered & unfiltered), quality issues, and insights; 3 independent recalculate-from-explain tests match API results exactly.
+
+### b. Performance on 100,000 rows x 30 columns (angka mesin pengembangan)
+Measured locally on **Intel Core 7th-gen (`Intel64 Family 6 Model 142 Stepping 9`), Windows 10, Python 3.12.16, pandas 3.1.1** (5 consecutive cold runs; production/session reads after the first call are served from the per-version cache in < 1 ms per D22):
+- `quality_report` (100k x 30): **p50 = 9.907 s**, **p95 = 11.783 s** (reduced from p50 27.355 s / p95 40.233 s via `value_counts` and C-level separator pre-checks; exceeds the 1.5 s planning target on this dual-core laptop CPU due to 30-column `drop_duplicates` + `str.strip` across 3M cells).
+- `insights` (100k x 30): **p50 = 2.020 s**, **p95 = 2.176 s** (reduced from p50 5.961 s / p95 8.236 s via vectorized `DataFrame.corr()`).
+
+### c. Update 1 UI Accessibility, Screenshots & E2E
+- `axe-core@4.14.1` (WCAG 2.1 AA) on `berantakan-before.png`, `berantakan-after.png`, and `ringkasan-temuan.png`: **0 violations (0 serious/critical)**.
+- Updated Playwright E2E (`web/e2e/smoke.spec.ts` using `Perbaiki` -> `Pratinjau dampak` -> `Terapkan`): **1 passed (11.7 s)**.
+- **External unassisted manual usability test:** Pending a session with a first-time human tester outside this automated environment.
+- **Total automated test counts:** **75 pytest** (API) · **20 Vitest** (Web, 12 files) · **1 Playwright E2E**.
