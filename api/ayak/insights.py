@@ -331,18 +331,18 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
 
     # 5. Strong correlation: numeric pairs, n >= 30, |r| >= 0.7, max 3 pairs
     if len(num_cols) >= 2:
+        corr_matrix = df[num_cols].corr(numeric_only=True)
         corr_candidates: list[tuple[float, str, str, float, int, bool]] = []
         for i, c1 in enumerate(num_cols):
             for c2 in num_cols[i + 1 :]:
+                raw_r = corr_matrix.loc[c1, c2]
+                if pd.isna(raw_r) or abs(float(raw_r)) < CORR_MIN_ABS_R:
+                    continue
                 pair = df[[c1, c2]].dropna()
                 n_pair = int(len(pair))
                 if n_pair < CORR_MIN_N:
                     continue
-                if pair[c1].nunique() <= 1 or pair[c2].nunique() <= 1:
-                    continue
-                r_val = float(pair[c1].corr(pair[c2]))
-                if np.isnan(r_val) or abs(r_val) < CORR_MIN_ABS_R:
-                    continue
+                r_val = float(raw_r)
                 identical = bool((pair[c1].to_numpy() == pair[c2].to_numpy()).all())
                 corr_candidates.append((abs(r_val), c1, c2, r_val, n_pair, identical))
 

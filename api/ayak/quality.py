@@ -326,13 +326,16 @@ def quality_report(
 
             # 4. Mixed date formats (>=2 patterns each >=2% of non-missing, total >=80%)
             if col_type != "numeric" and n_raw >= 5:
+                vc_date = stripped_raw.value_counts()
                 date_buckets: dict[str, int] = {}
                 matched_total = 0
-                for v in stripped_raw.tolist():
+                for v, cnt in vc_date.items():
+                    v_str = str(v)
                     for pname, pat in _DATE_PATTERNS:
-                        if pat.match(v):
-                            date_buckets[pname] = date_buckets.get(pname, 0) + 1
-                            matched_total += 1
+                        if pat.match(v_str):
+                            c_int = int(cnt)
+                            date_buckets[pname] = date_buckets.get(pname, 0) + c_int
+                            matched_total += c_int
                             break
                 sig_date = {
                     k: cnt for k, cnt in date_buckets.items() if (cnt / n_raw) >= MIXED_FORMAT_MIN_SHARE
@@ -371,15 +374,22 @@ def quality_report(
                     )
 
             # 5. Mixed number formats (comma_decimal vs dot_decimal, each >=2% of non-missing)
-            if col_type != "datetime" and n_raw >= 5:
+            if (
+                col_type != "datetime"
+                and n_raw >= 5
+                and stripped_raw.str.contains(",", regex=False).any()
+                and stripped_raw.str.contains(".", regex=False).any()
+            ):
+                vc_num = stripped_raw.value_counts()
                 num_buckets: dict[str, int] = {}
                 num_matched = 0
-                for v in stripped_raw.tolist():
-                    kind = _classify_number_pattern(v)
+                for v, cnt in vc_num.items():
+                    kind = _classify_number_pattern(str(v))
                     if kind is not None:
-                        num_matched += 1
+                        c_int = int(cnt)
+                        num_matched += c_int
                         if kind in ("comma_decimal", "dot_decimal"):
-                            num_buckets[kind] = num_buckets.get(kind, 0) + 1
+                            num_buckets[kind] = num_buckets.get(kind, 0) + c_int
                 sig_num = {
                     k: cnt for k, cnt in num_buckets.items() if (cnt / n_raw) >= MIXED_FORMAT_MIN_SHARE
                 }
