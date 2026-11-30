@@ -10,6 +10,7 @@ interface ImpactBarProps {
   originalCols: number;
   view: Shape;
   report: CleaningReport | null;
+  statusText?: string | null;
 }
 
 export function summarizeReport(report: CleaningReport | null): string {
@@ -40,6 +41,7 @@ export function ImpactBar({
   originalCols,
   view,
   report,
+  statusText,
 }: ImpactBarProps) {
   return (
     <div
@@ -58,7 +60,9 @@ export function ImpactBar({
             <AnimatedNumber value={view.columns} />
           </span>
         </div>
-        <span className="text-ink-2">{summarizeReport(report)}</span>
+        <span className="text-ink-2">
+          {statusText || summarizeReport(report)}
+        </span>
       </div>
     </div>
   );

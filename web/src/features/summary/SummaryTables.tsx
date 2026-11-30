@@ -3,9 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 import Spinner from "@/animata/progress/spinner";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
+import { ExplainDisclosure } from "@/components/ayak/ExplainDisclosure";
 import type {
   CategoricalSummary,
   DatetimeSummary,
+  InsightItem,
   NumericSummary,
   SummaryResponse,
 } from "@/lib/api";
@@ -66,8 +68,19 @@ function SortHeader({
   );
 }
 
+const INSIGHT_LABELS: Record<InsightItem["kind"], string> = {
+  trend: "Tren",
+  top_category: "Kategori teratas",
+  dominant_value: "Nilai dominan",
+  outliers: "Nilai ekstrem",
+  strong_correlation: "Korelasi",
+  duplicate_column: "Kolom duplikat",
+  missing: "Nilai kosong",
+};
+
 interface SummaryTablesProps {
   summary: SummaryResponse | undefined;
+  insights?: InsightItem[];
   isLoading: boolean;
   error: ApiError | null;
   onNext: () => void;
@@ -75,6 +88,7 @@ interface SummaryTablesProps {
 
 export function SummaryTables({
   summary,
+  insights,
   isLoading,
   error,
   onNext,
@@ -154,6 +168,49 @@ export function SummaryTables({
 
       {summary ? (
         <div className="space-y-6">
+          {/* Temuan otomatis (rule-based, max 8) */}
+          <section
+            aria-labelledby="heading-temuan-otomatis"
+            className="space-y-3 rounded-[4px] border border-rule bg-surface p-4"
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-rule pb-2">
+              <h3
+                id="heading-temuan-otomatis"
+                className="text-xs font-medium uppercase tracking-wide text-ink"
+              >
+                Temuan otomatis
+              </h3>
+              <span className="text-[11px] text-ink-2">
+                Temuan berbasis aturan sederhana, bukan analisis lengkap.
+              </span>
+            </div>
+
+            {!insights || insights.length === 0 ? (
+              <p className="text-xs text-ink-2">
+                Belum ada temuan yang menonjol. Coba ubah filter atau periksa
+                tipe kolom.
+              </p>
+            ) : (
+              <div className="grid gap-3 md:grid-cols-2">
+                {insights.slice(0, 8).map((item) => (
+                  <article
+                    key={item.id}
+                    className="space-y-1.5 rounded-[4px] border border-rule bg-paper p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="rounded-[3px] border border-rule bg-surface px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-2">
+                        {INSIGHT_LABELS[item.kind] ?? item.kind}
+                      </span>
+                      <span className="font-medium text-ink">{item.title}</span>
+                    </div>
+                    <p className="leading-relaxed text-ink-2">{item.detail}</p>
+                    <ExplainDisclosure explain={item.explain} />
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+
           {/* Numeric */}
           {summary.numeric.length > 0 ? (
             <div className="space-y-2">
@@ -199,6 +256,13 @@ export function SummaryTables({
                         onClick={() => toggle(numSort, "median", setNumSort)}
                       />
                       <SortHeader
+                        label="Simp. Baku"
+                        alignRight
+                        active={numSort.key === "std"}
+                        dir={numSort.dir}
+                        onClick={() => toggle(numSort, "std", setNumSort)}
+                      />
+                      <SortHeader
                         label="Min"
                         alignRight
                         active={numSort.key === "min"}
@@ -239,6 +303,9 @@ export function SummaryTables({
                             {formatNumber(r.median)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
+                            {formatNumber(r.std ?? null)}
+                          </td>
+                          <td className="num px-3 py-2 text-right text-ink">
                             {formatNumber(r.min)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
@@ -250,6 +317,10 @@ export function SummaryTables({
                   </tbody>
                 </table>
               </div>
+              <ExplainDisclosure
+                explain={summary.numeric[0]?.explain}
+                label={`Cara menghitung (${summary.numeric[0]?.column})`}
+              />
             </div>
           ) : null}
 
@@ -421,6 +492,10 @@ export function SummaryTables({
                   </tbody>
                 </table>
               </div>
+              <ExplainDisclosure
+                explain={summary.datetime[0]?.explain}
+                label={`Cara menghitung (${summary.datetime[0]?.column})`}
+              />
             </div>
           ) : null}
         </div>

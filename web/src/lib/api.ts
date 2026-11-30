@@ -1,5 +1,7 @@
 import { ApiError, networkError, toApiError } from "@/lib/errors";
-import type { Agg, ChartSpec, Freq } from "@/lib/figure";
+import type { Agg, ChartSpec, ExplainPayload, Freq } from "@/lib/figure";
+
+export type { ExplainPayload };
 
 export type ColType = "numeric" | "datetime" | "categorical" | "text";
 export type MissingStrategy = "leave" | "drop_rows" | "fill_mean";
@@ -37,6 +39,8 @@ export type DatasetMeta = {
   completenessPct: number;
   warnings: WarningItem[];
   cleaning: CleaningOptions;
+  cleaningSteps?: number;
+  version?: number;
   view: Shape;
   preview: Record<string, string | number | null>[];
 };
@@ -61,8 +65,10 @@ export type NumericSummary = {
   missing: number;
   mean: number | null;
   median: number | null;
+  std?: number | null;
   min: number | null;
   max: number | null;
+  explain?: ExplainPayload;
 };
 
 export type CategoricalSummary = {
@@ -73,6 +79,7 @@ export type CategoricalSummary = {
   unique: number;
   top: string | null;
   topCount: number;
+  explain?: ExplainPayload;
 };
 
 export type DatetimeSummary = {
@@ -81,6 +88,7 @@ export type DatetimeSummary = {
   missing: number;
   min: string | null;
   max: string | null;
+  explain?: ExplainPayload;
 };
 
 export type SummaryResponse = {
@@ -113,14 +121,103 @@ export type ChartRequest = {
 export type InsightItem = {
   id: string;
   kind:
-    | "dominant_category"
     | "trend"
+    | "top_category"
+    | "dominant_value"
     | "outliers"
-    | "correlation"
-    | "missing_hotspot";
+    | "strong_correlation"
+    | "duplicate_column"
+    | "missing";
+  column?: string | null;
+  strength?: number;
   title: string;
   detail: string;
+  evidence?: Record<string, unknown>;
   chartRequest: ChartRequest | null;
+  explain?: ExplainPayload;
+};
+
+export type InsightsResponse = {
+  items: InsightItem[];
+  computedOn: Shape;
+  version: number;
+};
+
+export type FixDescriptor = {
+  fix: string;
+  params: Record<string, unknown>;
+};
+
+export type QualityIssue = {
+  id: string;
+  code: string;
+  severity: "problem" | "warning" | "info";
+  column: string | null;
+  count: number;
+  share: number;
+  message: string;
+  fix: FixDescriptor | null;
+  details?: Record<string, unknown>;
+  explain: ExplainPayload;
+};
+
+export type QualitySummary = {
+  rows: number;
+  columns: number;
+  completenessPct: number;
+};
+
+export type QualityResponse = {
+  summary: QualitySummary;
+  original: QualitySummary;
+  issues: QualityIssue[];
+  idLikeColumns: string[];
+  constantColumns: string[];
+  version: number;
+};
+
+export type StepImpact = {
+  rowsBefore: number;
+  rowsAfter: number;
+  columnsBefore: number;
+  columnsAfter: number;
+  changedCells: number;
+  completenessBefore: number;
+  completenessAfter: number;
+  message: string;
+  explain: ExplainPayload;
+};
+
+export type AppliedStep = {
+  id: string;
+  fix: string;
+  params: Record<string, unknown>;
+  impact: StepImpact;
+};
+
+export type CleaningStepsResponse = {
+  steps: AppliedStep[];
+  view: Shape;
+  completenessPct: number;
+  version: number;
+};
+
+export type DryRunStepResponse = {
+  dryRun: true;
+  fix: string;
+  params: Record<string, unknown>;
+  impact: StepImpact;
+  completenessPct: number;
+  version: number;
+};
+
+export type ApplyStepResponse = {
+  dryRun: false;
+  step: AppliedStep;
+  impact: StepImpact;
+  view: Shape;
+  completenessPct: number;
+  version: number;
 };
 
 export type BoardKpi = {
@@ -298,8 +395,65 @@ export async function deleteDataset(datasetId: string): Promise<void> {
 
 export async function getInsights(
   datasetId: string,
-): Promise<{ items: InsightItem[] }> {
+): Promise<InsightsResponse> {
   return requestJson(`/datasets/${encodeURIComponent(datasetId)}/insights`);
+}
+
+export async function getQualityReport(
+  datasetId: string,
+): Promise<QualityResponse> {
+  return requestJson(`/datasets/${encodeURIComponent(datasetId)}/quality`);
+}
+
+export async function listCleaningSteps(
+  datasetId: string,
+): Promise<CleaningStepsResponse> {
+  return requestJson(
+    `/datasets/${encodeURIComponent(datasetId)}/cleaning/steps`,
+  );
+}
+
+export async function addCleaningStep(
+  datasetId: string,
+  payload: FixDescriptor,
+  dryRun: true,
+): Promise<DryRunStepResponse>;
+export async function addCleaningStep(
+  datasetId: string,
+  payload: FixDescriptor,
+  dryRun?: false,
+): Promise<ApplyStepResponse>;
+export async function addCleaningStep(
+  datasetId: string,
+  payload: FixDescriptor,
+  dryRun = false,
+): Promise<DryRunStepResponse | ApplyStepResponse> {
+  return requestJson(
+    `/datasets/${encodeURIComponent(datasetId)}/cleaning/steps?dryRun=${dryRun ? "true" : "false"}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export async function undoLastCleaningStep(
+  datasetId: string,
+): Promise<CleaningStepsResponse> {
+  return requestJson(
+    `/datasets/${encodeURIComponent(datasetId)}/cleaning/steps/last`,
+    { method: "DELETE" },
+  );
+}
+
+export async function resetCleaningSteps(
+  datasetId: string,
+): Promise<CleaningStepsResponse> {
+  return requestJson(
+    `/datasets/${encodeURIComponent(datasetId)}/cleaning/steps`,
+    { method: "DELETE" },
+  );
 }
 
 export async function getAutoBoard(

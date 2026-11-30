@@ -3,6 +3,14 @@ import type { Config, Layout, PlotData } from "plotly.js";
 export type Agg = "sum" | "mean" | "median" | "count";
 export type Freq = "day" | "week" | "month";
 
+export type ExplainPayload = {
+  steps: { label: string; detail: string }[];
+  columns: string[];
+  filters: string[];
+  rowsUsed: number;
+  rowsExcluded: Record<string, number>;
+};
+
 export type ChartSpec =
   | {
       type: "histogram";
@@ -10,6 +18,7 @@ export type ChartSpec =
       bins: { start: number; end: number; count: number }[];
       total: number;
       rowsUsed: number;
+      explain?: ExplainPayload;
     }
   | {
       type: "bar";
@@ -20,6 +29,7 @@ export type ChartSpec =
       values: number[];
       hiddenCategories: number;
       rowsUsed: number;
+      explain?: ExplainPayload;
     }
   | {
       type: "line";
@@ -30,6 +40,7 @@ export type ChartSpec =
       labels: string[];
       values: (number | null)[];
       rowsUsed: number;
+      explain?: ExplainPayload;
     };
 
 export type Tokens = {

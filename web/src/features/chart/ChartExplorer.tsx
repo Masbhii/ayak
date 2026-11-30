@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Spinner from "@/animata/progress/spinner";
 import FluidTabs from "@/animata/tabs/fluid-tabs";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
+import { ExplainDisclosure } from "@/components/ayak/ExplainDisclosure";
 import { LazyChartCanvas } from "@/components/ayak/LazyChartCanvas";
 import { AskAiBar } from "@/features/chart/AskAiBar";
 import { AutoBoardPanel } from "@/features/chart/AutoBoardPanel";
@@ -527,6 +528,7 @@ export function ChartExplorer({
                   ? " Klik batang untuk menyaring kategori."
                   : null}
               </figcaption>
+              <ExplainDisclosure explain={spec.explain} />
             </figure>
           ) : null}
         </>

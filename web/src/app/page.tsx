@@ -11,14 +11,13 @@ import { ThemeToggle } from "@/components/ayak/ThemeToggle";
 import { WarmupBanner } from "@/components/ayak/WarmupBanner";
 import { UploadZone } from "@/features/upload/UploadZone";
 import {
-  type CleaningReport,
   type ColType,
   createSampleDataset,
   type DatasetMeta,
   getDataset,
+  getInsights,
   getSummary,
   overrideTypes,
-  updateCleaning,
   uploadDataset,
   warmUp,
 } from "@/lib/api";
@@ -52,9 +51,7 @@ export default function HomePage() {
   const [step, setStep] = useState<StepId>("berkas");
   const [dataset, setDataset] = useState<DatasetMeta | null>(null);
   const [retainedFile, setRetainedFile] = useState<File | null>(null);
-  const [cleaningReport, setCleaningReport] = useState<CleaningReport | null>(
-    null,
-  );
+  const [lastCleanMessage, setLastCleanMessage] = useState<string | null>(null);
   const [completed, setCompleted] = useState<Set<StepId>>(new Set());
 
   const [isUploading, setIsUploading] = useState(false);
@@ -64,20 +61,16 @@ export default function HomePage() {
   const [isUpdatingTypes, setIsUpdatingTypes] = useState(false);
   const [typeError, setTypeError] = useState<ApiError | null>(null);
 
-  const [isUpdatingClean, setIsUpdatingClean] = useState(false);
-  const [cleanError, setCleanError] = useState<ApiError | null>(null);
-
   const [sessionExpired, setSessionExpired] = useState(false);
   const inspectRef = useRef<HTMLDivElement>(null);
 
   const handleLoaded = useCallback((meta: DatasetMeta, file: File | null) => {
     setDataset(meta);
     setRetainedFile(file);
-    setCleaningReport(null);
+    setLastCleanMessage(null);
     setSessionExpired(false);
     setUploadError(null);
     setTypeError(null);
-    setCleanError(null);
     setCompleted(new Set(["berkas"]));
     setStep("periksa");
     requestAnimationFrame(() => {
@@ -182,28 +175,20 @@ export default function HomePage() {
     }
   };
 
-  const handleCleaningChange = async (next: DatasetMeta["cleaning"]) => {
+  const handleDatasetMutated = async (message?: string) => {
     if (!dataset) return;
-    const prevCleaning = dataset.cleaning;
-    setDataset((prev) => (prev ? { ...prev, cleaning: next } : prev));
-    setIsUpdatingClean(true);
-    setCleanError(null);
     try {
-      const res = await updateCleaning(dataset.datasetId, next);
       const refreshed = await getDataset(dataset.datasetId);
       setDataset(refreshed);
-      setCleaningReport(res.report);
+      if (message) setLastCleanMessage(message);
       setCompleted((prev) => new Set([...prev, "bersihkan"]));
     } catch (err) {
-      setDataset((prev) => (prev ? { ...prev, cleaning: prevCleaning } : prev));
-      if (!markExpiredIfNotFound(err)) setCleanError(err as ApiError);
-    } finally {
-      setIsUpdatingClean(false);
+      markExpiredIfNotFound(err);
     }
   };
 
   const cleaningKey = dataset
-    ? `${dataset.cleaning.dropEmptyColumns}-${dataset.cleaning.dropDuplicates}-${dataset.cleaning.missing}-${dataset.columns.map((c) => `${c.name}:${c.type}`).join(",")}`
+    ? `v${dataset.version ?? 1}-s${dataset.cleaningSteps ?? 0}-${dataset.columns.map((c) => `${c.name}:${c.type}`).join(",")}`
     : "";
 
   const summaryQuery = useQuery({
@@ -218,6 +203,20 @@ export default function HomePage() {
       }
     },
     enabled: Boolean(dataset) && (step === "ringkasan" || step === "grafik"),
+  });
+
+  const insightsQuery = useQuery({
+    queryKey: ["insights", dataset?.datasetId, cleaningKey],
+    queryFn: async () => {
+      if (!dataset) throw new Error("No dataset");
+      try {
+        return await getInsights(dataset.datasetId);
+      } catch (err) {
+        markExpiredIfNotFound(err);
+        throw err;
+      }
+    },
+    enabled: Boolean(dataset) && step === "ringkasan",
   });
 
   const goTo = (target: StepId) => {
@@ -245,7 +244,8 @@ export default function HomePage() {
           originalRows={dataset.rowsOriginal}
           originalCols={dataset.columns.length}
           view={dataset.view}
-          report={cleaningReport}
+          report={null}
+          statusText={lastCleanMessage}
         />
       ) : null}
 
@@ -302,11 +302,10 @@ export default function HomePage() {
 
           {dataset && step === "bersihkan" ? (
             <CleaningPanel
-              options={dataset.cleaning}
-              report={cleaningReport}
-              isUpdating={isUpdatingClean}
-              error={cleanError}
-              onChange={handleCleaningChange}
+              datasetId={dataset.datasetId}
+              version={dataset.version ?? 1}
+              onDatasetMutated={handleDatasetMutated}
+              onSessionExpired={() => setSessionExpired(true)}
               onNext={() => goTo("ringkasan")}
             />
           ) : null}
@@ -314,6 +313,7 @@ export default function HomePage() {
           {dataset && step === "ringkasan" ? (
             <SummaryTables
               summary={summaryQuery.data}
+              insights={insightsQuery.data?.items}
               isLoading={summaryQuery.isLoading}
               error={summaryQuery.error as ApiError | null}
               onNext={() => goTo("grafik")}

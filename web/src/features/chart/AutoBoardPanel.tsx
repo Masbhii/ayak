@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import Spinner from "@/animata/progress/spinner";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
+import { ExplainDisclosure } from "@/components/ayak/ExplainDisclosure";
 import { LazyChartCanvas } from "@/components/ayak/LazyChartCanvas";
 import {
   type AutoBoardResponse,
@@ -212,6 +213,7 @@ export function AutoBoardPanel({
                   ? " Klik batang untuk menyaring seluruh papan."
                   : ""}
               </figcaption>
+              <ExplainDisclosure explain={block.spec.explain} />
             </figure>
           ))}
         </div>
