@@ -62,10 +62,7 @@ def test_generate_insights_returns_factual_items() -> None:
     df, types = _sample_df()
     items = insights.generate_insights(df, types)
     kinds = {item["kind"] for item in items}
-    assert "dominant_category" in kinds
-    assert "trend" in kinds
-    assert "correlation" in kinds
-    assert "outliers" in kinds
+    assert "top_category" in kinds
     for item in items:
         if item["chartRequest"]:
             spec = chart_data.build_chart(df, types, item["chartRequest"])

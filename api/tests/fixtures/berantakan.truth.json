@@ -1,0 +1,40 @@
+{
+  "totalRows": 500,
+  "totalColumns": 8,
+  "duplicates": 37,
+  "emptyColumns": [
+    "catatan_kosong"
+  ],
+  "emptyRows": 3,
+  "constantColumns": [
+    "mata_uang"
+  ],
+  "idLikeColumns": [
+    "kode_transaksi"
+  ],
+  "whitespace": {
+    "nama": 12,
+    "kota": 10
+  },
+  "caseVariants": {
+    "kota": {
+      "groups": 1,
+      "rows": 50,
+      "variants": {
+        "Jakarta": 25,
+        "jakarta": 15,
+        "JAKARTA": 10
+      }
+    }
+  },
+  "mixedDateFormats": {
+    "tanggal": 60
+  },
+  "mixedNumberFormats": {
+    "harga": 60
+  },
+  "missingSkor": 37,
+  "outliers": {
+    "skor": 5
+  }
+}
