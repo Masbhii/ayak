@@ -160,3 +160,20 @@ Synthetic fixture `api/tests/fixtures/transaksi.csv` (442 rows x 21 columns, 7-l
 | R8 & Gate 3 (PII guard & `%`) | PII scan across `api/tests/fixtures/`, `README.md`, and `docs/` finds 0 real emails; `formatPercent` and `GaugeChart` uniformly render 1 decimal (`63,6%`, `100,0%`, `0,0%`) | PASS |
 
 - **Updated automated test counts:** **83 pytest** (API) · **24 Vitest** (Web, 14 files) · **1 Playwright E2E**.
+
+---
+
+## Update 1.2 — Uji Perbaikan Dummy (R9–R13)
+
+Automated regression & boundary suite [test_u12_dummy_fixes.py](file:///c:/Users/Dell%20E7280/ayak/api/tests/test_u12_dummy_fixes.py) + Web unit test [figure.test.ts](file:///c:/Users/Dell%20E7280/ayak/web/src/lib/figure.test.ts) verify all five Update 1.2 requirements:
+
+| Rule | Verification | Status |
+|---|---|---|
+| R9 (Ragged footer & true line #) | Both padded (`transaksi.csv`) and ragged-footer variants parse cleanly as 442 × 21 with `"3 baris catatan kaki dilewati."`; mid-block ragged row raises `CSV_PARSE_FAILED` with exact 1-based file line number and zero leaked content; boundary tested at 2 vs 3 non-empty cells | PASS |
+| R10 (`mixed_number_formats`) | `12.000,00` (145) + `12000` (360) flagged as `problem` with `count = 145` and `unify_number_format`; exact 2% vs <2% boundary verified; harmless float+int (`100.5` + `100`) has 0 false positives; after `unify_number_format`, issue disappears and numeric values are unchanged | PASS |
+| R11 (Discrete & >5% outliers) | 5-value discrete price column produces 0 `outliers` and emits `few_distinct_values` info; continuous column with 4% outliers is reported in both `quality_report` and `insights`, while 6% (>5% cap) is suppressed | PASS |
+| R12 (Units, `case_variants`, `id_like`) | `case_variants` reports `54` changed rows / `12` raw forms / `4` values; `id_like` computes `480/505 = 95,0%` against filled rows; `empty_columns` includes `"1 dari 11 kolom"` with `unit: "kolom"` | PASS |
+| R13 (Histogram & Spearman) | Skewed histogram (>90% in 1 bin) returns `skewHint`; `trimTopPct=1` hides `ceil(n * 0.01)` top values without mutating data and logs them in `Explain`; `logScale=true` sets Plotly `yaxis.type = "log"`; outlier-pulled correlation (`|r - ρ| >= 0.2`) adds `"dipengaruhi nilai ekstrem"` while clean pair does not | PASS |
+| Gate 2 E2E (`unify_date_format`) | Unifying mixed `tanggal` promotes column to `datetime` and unlocks `trend` insight + `line` time-series chart | PASS |
+
+- **Updated automated test counts:** **89 pytest** (API) · **25 Vitest** (Web, 14 files) · **1 Playwright E2E**.
