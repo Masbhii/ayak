@@ -70,4 +70,22 @@ describe("toFigure", () => {
     expect(fig.data[0].x).toEqual([]);
     expect(fig.data[0].y).toEqual([]);
   });
+
+  it("sets logarithmic y-axis on histogram when logScale is enabled (R13)", () => {
+    const fig = toFigure(
+      {
+        type: "histogram",
+        x: "omzet",
+        bins: [
+          { start: 0, end: 100, count: 450 },
+          { start: 100, end: 200, count: 1 },
+        ],
+        total: 451,
+        logScale: true,
+        rowsUsed: 451,
+      },
+      TOKENS,
+    );
+    expect(fig.layout.yaxis?.type).toBe("log");
+  });
 });

@@ -17,6 +17,9 @@ export type ChartSpec =
       x: string;
       bins: { start: number; end: number; count: number }[];
       total: number;
+      hiddenTopCount?: number;
+      skewHint?: string | null;
+      logScale?: boolean;
       rowsUsed: number;
       explain?: ExplainPayload;
     }
@@ -123,6 +126,7 @@ export function toFigure(
     layout.yaxis = {
       ...axis,
       title: { text: "Jumlah baris", font: { color: t.ink2 } },
+      ...(spec.logScale ? { type: "log" as const } : {}),
     };
   } else if (spec.type === "bar") {
     data = [

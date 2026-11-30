@@ -120,6 +120,8 @@ export type ChartRequest = {
   agg?: Agg;
   freq?: Freq;
   topN?: number;
+  trimTopPct?: number | null;
+  logScale?: boolean;
   filters?: ChartFilters;
 };
 
@@ -161,6 +163,7 @@ export type QualityIssue = {
   column: string | null;
   count: number;
   share: number;
+  unit?: string;
   message: string;
   fix: FixDescriptor | null;
   details?: Record<string, unknown>;

@@ -322,7 +322,7 @@ export function CleaningPanel({
                             </code>
                           ) : null}
                           <span className="num text-[11px] text-ink-2">
-                            {formatInt(issue.count)} (
+                            {formatInt(issue.count)} {issue.unit ?? "baris"} (
                             {formatPercent(issue.share * 100)})
                           </span>
                         </div>

@@ -97,6 +97,8 @@ export function ChartExplorer({
   const [topN, setTopN] = useState<number>(15);
   const [filters, setFilters] = useState<ChartFilters>({});
   const [showTable, setShowTable] = useState(false);
+  const [trimTop1, setTrimTop1] = useState(false);
+  const [logScale, setLogScale] = useState(false);
   const [aiOptedIn, setAiOptedIn] = useState(false);
   const [explanation, setExplanation] = useState<string | null>(null);
   const [explainError, setExplainError] = useState<ApiError | null>(null);
@@ -187,6 +189,8 @@ export function ChartExplorer({
         agg: chartType === "histogram" ? undefined : agg,
         freq: chartType === "line" ? freq : undefined,
         topN: chartType === "bar" ? topN : undefined,
+        trimTopPct: chartType === "histogram" && trimTop1 ? 1.0 : undefined,
+        logScale: chartType === "histogram" ? logScale : undefined,
         filters,
       }
     : null;
@@ -492,6 +496,29 @@ export function ChartExplorer({
               </label>
             ) : null}
 
+            {chartType === "histogram" ? (
+              <div className="flex flex-wrap items-center gap-4 pb-1">
+                <label className="inline-flex items-center gap-1.5 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={trimTop1}
+                    onChange={(e) => setTrimTop1(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded-[3px] border-ink-2 accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <span>Potong 1% teratas</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-xs text-ink">
+                  <input
+                    type="checkbox"
+                    checked={logScale}
+                    onChange={(e) => setLogScale(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded-[3px] border-ink-2 accent-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <span>Skala log</span>
+                </label>
+              </div>
+            ) : null}
+
             {spec ? (
               <button
                 type="button"
@@ -522,6 +549,19 @@ export function ChartExplorer({
             <div className="flex h-[360px] items-center justify-center gap-3 rounded-[4px] border border-rule bg-surface text-sm text-ink-2">
               <Spinner outerSize="h-5 w-5" childSize="h-3.5 w-3.5" />
               <span>Menyusun grafik...</span>
+            </div>
+          ) : null}
+
+          {spec && spec.type === "histogram" && spec.skewHint && !trimTop1 ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-[4px] border border-rule bg-paper px-3.5 py-2 text-xs text-ink-2">
+              <span>{spec.skewHint}</span>
+              <button
+                type="button"
+                onClick={() => setTrimTop1(true)}
+                className="rounded-[4px] border border-ink-2 bg-surface px-2.5 py-1 text-xs font-medium text-ink hover:border-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Potong 1% teratas
+              </button>
             </div>
           ) : null}
 
