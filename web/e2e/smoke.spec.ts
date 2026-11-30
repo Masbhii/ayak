@@ -11,10 +11,15 @@ test("sample dataset flows through cleaning, summary, and all three charts", asy
     timeout: 15_000,
   });
 
-  // Step 2 -> Step 3: apply deduplication and verify impact bar
+  // Step 2 -> Step 3: guided quality fix (Perbaiki -> dryRun preview -> Terapkan)
   await page.getByRole("button", { name: /Lanjut ke Bersihkan/i }).click();
   await expect(page.locator("#heading-bersihkan")).toBeVisible();
-  await page.getByLabel(/Hapus baris duplikat/i).check();
+  await page
+    .getByRole("button", { name: /^Perbaiki$/i })
+    .first()
+    .click();
+  await expect(page.getByText(/Pratinjau dampak/i)).toBeVisible();
+  await page.getByRole("button", { name: /^Terapkan$/i }).click();
   await expect(page.locator('[aria-live="polite"]').first()).toContainText(
     "duplikat dihapus",
   );
