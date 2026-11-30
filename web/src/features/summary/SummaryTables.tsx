@@ -12,7 +12,7 @@ import type {
   SummaryResponse,
 } from "@/lib/api";
 import type { ApiError } from "@/lib/errors";
-import { formatInt, formatNumber } from "@/lib/format";
+import { formatIdCell, formatInt, formatNumber } from "@/lib/format";
 
 type SortDir = "asc" | "desc";
 
@@ -217,6 +217,11 @@ export function SummaryTables({
               <h3 className="text-xs font-medium uppercase tracking-wide text-ink-2">
                 Kolom angka ({formatInt(summary.numeric.length)})
               </h3>
+              {summary.unitNote ? (
+                <p className="rounded-[4px] border border-rule bg-paper px-3 py-2 text-xs text-ink-2">
+                  {summary.unitNote}
+                </p>
+              ) : null}
               <div className="overflow-x-auto rounded-[4px] border border-rule bg-surface">
                 <table className="w-full border-collapse text-xs">
                   <thead>
@@ -286,7 +291,14 @@ export function SummaryTables({
                           className="border-b border-rule last:border-b-0"
                         >
                           <td className="num px-3 py-2 font-medium text-ink">
-                            {r.column}
+                            <span className="inline-flex items-center gap-1.5">
+                              <span>{r.column}</span>
+                              {r.role === "id" ? (
+                                <span className="rounded-[3px] border border-rule bg-paper px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-2">
+                                  ID
+                                </span>
+                              ) : null}
+                            </span>
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
                             {formatInt(r.count)}
@@ -297,19 +309,25 @@ export function SummaryTables({
                             {formatInt(r.missing)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
-                            {formatNumber(r.mean)}
+                            {r.role === "id" ? "—" : formatNumber(r.mean)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
-                            {formatNumber(r.median)}
+                            {r.role === "id" ? "—" : formatNumber(r.median)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
-                            {formatNumber(r.std ?? null)}
+                            {r.role === "id"
+                              ? "—"
+                              : formatNumber(r.std ?? null)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
-                            {formatNumber(r.min)}
+                            {r.role === "id"
+                              ? formatIdCell(r.min)
+                              : formatNumber(r.min)}
                           </td>
                           <td className="num px-3 py-2 text-right text-ink">
-                            {formatNumber(r.max)}
+                            {r.role === "id"
+                              ? formatIdCell(r.max)
+                              : formatNumber(r.max)}
                           </td>
                         </tr>
                       ),

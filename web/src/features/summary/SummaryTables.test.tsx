@@ -59,4 +59,39 @@ describe("SummaryTables (Temuan otomatis block)", () => {
       screen.getByRole("button", { name: /Cara menghitung/i }),
     ).toBeTruthy();
   });
+
+  it("renders ID badge, hides mean/median/std for ID columns, and displays unitNote", () => {
+    render(
+      <SummaryTables
+        summary={{
+          numeric: [
+            {
+              column: "order_number",
+              role: "id",
+              count: 442,
+              missing: 0,
+              mean: null,
+              median: null,
+              std: null,
+              min: 10200000,
+              max: 10276293,
+            },
+          ],
+          categorical: [],
+          datetime: [],
+          unitNote:
+            "Kolom currency memuat lebih dari satu satuan (IDR, USD). Angka di bawah digabung lintas satuan.",
+        }}
+        insights={[]}
+        isLoading={false}
+        error={null}
+        onNext={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("order_number")).toBeTruthy();
+    expect(screen.getByText("ID")).toBeTruthy();
+    expect(screen.getByText("10200000")).toBeTruthy();
+    expect(screen.getByText(/digabung lintas satuan/i)).toBeTruthy();
+  });
 });

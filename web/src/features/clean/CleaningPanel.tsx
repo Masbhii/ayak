@@ -48,6 +48,7 @@ const FIX_LABELS: Record<string, string> = {
   drop_duplicates: "Hapus baris duplikat",
   drop_empty_columns: "Hapus kolom kosong",
   drop_empty_rows: "Hapus baris kosong",
+  drop_columns: "Hapus kolom",
   drop_rows_missing: "Hapus baris bernilai kosong",
   fill_missing: "Isi nilai kosong",
   unify_date_format: "Seragamkan format tanggal",

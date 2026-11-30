@@ -6,7 +6,12 @@ import Counter from "@/animata/text/counter";
 import { ErrorNotice } from "@/components/ayak/ErrorNotice";
 import type { ColType, DatasetMeta } from "@/lib/api";
 import type { ApiError } from "@/lib/errors";
-import { formatCell, formatInt, formatPercent } from "@/lib/format";
+import {
+  formatCell,
+  formatIdCell,
+  formatInt,
+  formatPercent,
+} from "@/lib/format";
 import { useStaggerIn } from "@/lib/motion";
 
 const TYPE_OPTIONS: { value: ColType; label: string }[] = [
@@ -184,7 +189,14 @@ export function InspectPanel({
                   className="border-b border-rule last:border-b-0"
                 >
                   <td className="num px-3 py-2 font-medium text-ink">
-                    {col.name}
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>{col.name}</span>
+                      {col.role === "id" ? (
+                        <span className="rounded-[3px] border border-rule bg-paper px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-ink-2">
+                          ID
+                        </span>
+                      ) : null}
+                    </span>
                   </td>
                   <td
                     className="max-w-[220px] truncate px-3 py-2 text-ink-2"
@@ -236,7 +248,9 @@ export function InspectPanel({
                   <th
                     key={col.name}
                     className={`whitespace-nowrap px-3 py-2.5 font-medium ${
-                      col.type === "numeric" ? "text-right" : ""
+                      col.type === "numeric" && col.role !== "id"
+                        ? "text-right"
+                        : ""
                     }`}
                   >
                     {col.name}
@@ -252,13 +266,20 @@ export function InspectPanel({
                 >
                   {dataset.columns.map((col) => {
                     const val = row[col.name];
+                    const isId = col.role === "id";
                     const isNum =
-                      col.type === "numeric" && typeof val === "number";
+                      !isId &&
+                      col.type === "numeric" &&
+                      typeof val === "number";
                     return (
                       <td
                         key={col.name}
                         className={`max-w-[220px] truncate px-3 py-2 ${
-                          isNum ? "num text-right text-ink" : "text-ink"
+                          isId
+                            ? "num text-left text-ink"
+                            : isNum
+                              ? "num text-right text-ink"
+                              : "text-ink"
                         } ${val === null || val === undefined || val === "" ? "text-ink-2" : ""}`}
                         title={
                           val !== null && val !== undefined
@@ -266,7 +287,7 @@ export function InspectPanel({
                             : undefined
                         }
                       >
-                        {formatCell(val)}
+                        {isId ? formatIdCell(val) : formatCell(val)}
                       </td>
                     );
                   })}

@@ -59,6 +59,16 @@ export function ChartExplorer({
     () => dataset.columns.filter((c) => c.type === "numeric"),
     [dataset.columns],
   );
+  const measureCols = useMemo(
+    () =>
+      numericCols.filter(
+        (c) =>
+          c.role === "measure" ||
+          (c.role === undefined && c.missing < dataset.view.rows),
+      ),
+    [numericCols, dataset.view.rows],
+  );
+  const defaultNumericCol = measureCols[0]?.name ?? numericCols[0]?.name ?? "";
   const catCols = useMemo(
     () =>
       dataset.columns.filter(
@@ -80,13 +90,14 @@ export function ChartExplorer({
   const [chartType, setChartType] = useState<"histogram" | "bar" | "line">(
     "histogram",
   );
-  const [xCol, setXCol] = useState<string>(numericCols[0]?.name ?? "");
-  const [yCol, setYCol] = useState<string>(numericCols[0]?.name ?? "");
+  const [xCol, setXCol] = useState<string>(defaultNumericCol);
+  const [yCol, setYCol] = useState<string>(defaultNumericCol);
   const [agg, setAgg] = useState<Agg>("sum");
   const [freq, setFreq] = useState<Freq>("month");
   const [topN, setTopN] = useState<number>(15);
   const [filters, setFilters] = useState<ChartFilters>({});
   const [showTable, setShowTable] = useState(false);
+  const [aiOptedIn, setAiOptedIn] = useState(false);
   const [explanation, setExplanation] = useState<string | null>(null);
   const [explainError, setExplainError] = useState<ApiError | null>(null);
   const [isExplaining, setIsExplaining] = useState(false);
@@ -138,15 +149,28 @@ export function ChartExplorer({
   // Keep selected X/Y valid whenever columns or chartType change
   useEffect(() => {
     if (validXCols.length > 0 && !validXCols.some((c) => c.name === xCol)) {
-      setXCol(validXCols[0].name);
+      const preferred =
+        chartType === "histogram"
+          ? (measureCols[0]?.name ?? validXCols[0].name)
+          : validXCols[0].name;
+      setXCol(preferred);
     }
     if (numericCols.length > 0 && !numericCols.some((c) => c.name === yCol)) {
-      setYCol(numericCols[0].name);
+      setYCol(defaultNumericCol);
     }
     if (numericCols.length === 0 && agg !== "count") {
       setAgg("count");
     }
-  }, [validXCols, numericCols, xCol, yCol, agg]);
+  }, [
+    validXCols,
+    numericCols,
+    measureCols,
+    defaultNumericCol,
+    chartType,
+    xCol,
+    yCol,
+    agg,
+  ]);
 
   const canQuery =
     validXCols.length > 0 &&
@@ -262,6 +286,8 @@ export function ChartExplorer({
       {/* Opt-in Free LLM Bar (Ollama / Hugging Face) */}
       <AskAiBar
         datasetId={dataset.datasetId}
+        optedIn={aiOptedIn}
+        onOptInChange={setAiOptedIn}
         onResult={(res) => applyChartRequest(res.request)}
         onSessionExpired={onSessionExpired}
       />
@@ -308,7 +334,7 @@ export function ChartExplorer({
               </FluidTabs.List>
             </FluidTabs>
 
-            {llmStatus?.enabled && spec ? (
+            {llmStatus?.enabled && aiOptedIn && spec ? (
               <button
                 type="button"
                 disabled={isExplaining}
@@ -368,7 +394,7 @@ export function ChartExplorer({
                 ) : (
                   validXCols.map((c) => (
                     <option key={c.name} value={c.name}>
-                      {c.name}
+                      {c.role === "id" ? `${c.name} (ID)` : c.name}
                     </option>
                   ))
                 )}
@@ -417,7 +443,7 @@ export function ChartExplorer({
                     ) : (
                       numericCols.map((c) => (
                         <option key={c.name} value={c.name}>
-                          {c.name}
+                          {c.role === "id" ? `${c.name} (ID)` : c.name}
                         </option>
                       ))
                     )}

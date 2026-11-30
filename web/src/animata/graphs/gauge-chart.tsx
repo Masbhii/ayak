@@ -1,6 +1,7 @@
 "use client";
 
 import { type ReactNode, useEffect, useState } from "react";
+import { formatPercent } from "@/lib/format";
 import { useMotionAllowed } from "@/lib/motion";
 import { cn } from "@/lib/utils";
 
@@ -99,10 +100,10 @@ export default function GaugeChart({
         </svg>
         {showValue ? (
           <div
-            className="num absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 font-medium text-ink"
-            style={{ fontSize: Math.max(12, Math.round(size / 4.5)) }}
+            className="num absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 whitespace-nowrap font-medium text-ink"
+            style={{ fontSize: Math.max(10, Math.round(size / 5.4)) }}
           >
-            {Math.round(progress)}%
+            {formatPercent(progress)}
           </div>
         ) : null}
         {children}

@@ -16,6 +16,7 @@ import {
   type DatasetMeta,
   getDataset,
   getInsights,
+  getLlmStatus,
   getSummary,
   overrideTypes,
   uploadDataset,
@@ -53,6 +54,13 @@ export default function HomePage() {
   const [retainedFile, setRetainedFile] = useState<File | null>(null);
   const [lastCleanMessage, setLastCleanMessage] = useState<string | null>(null);
   const [completed, setCompleted] = useState<Set<StepId>>(new Set());
+
+  const { data: llmStatus } = useQuery({
+    queryKey: ["llm-status"],
+    queryFn: getLlmStatus,
+    staleTime: 60_000,
+    retry: false,
+  });
 
   const [isUploading, setIsUploading] = useState(false);
   const [isWarming, setIsWarming] = useState(false);
@@ -282,6 +290,7 @@ export default function HomePage() {
             <UploadZone
               isUploading={isUploading}
               error={uploadError}
+              llmEnabled={Boolean(llmStatus?.enabled)}
               onSelectFile={handleUploadFile}
               onUseSample={handleUseSample}
             />

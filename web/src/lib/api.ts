@@ -4,12 +4,14 @@ import type { Agg, ChartSpec, ExplainPayload, Freq } from "@/lib/figure";
 export type { ExplainPayload };
 
 export type ColType = "numeric" | "datetime" | "categorical" | "text";
+export type ColRole = "measure" | "dimension" | "id" | "constant" | "empty";
 export type MissingStrategy = "leave" | "drop_rows" | "fill_mean";
 
 export type ColumnMeta = {
   name: string;
   originalName: string;
   type: ColType;
+  role?: ColRole;
   missing: number;
   missingPct: number;
 };
@@ -61,6 +63,7 @@ export type CleaningResponse = {
 
 export type NumericSummary = {
   column: string;
+  role?: ColRole;
   count: number;
   missing: number;
   mean: number | null;
@@ -68,6 +71,7 @@ export type NumericSummary = {
   std?: number | null;
   min: number | null;
   max: number | null;
+  unitNote?: string | null;
   explain?: ExplainPayload;
 };
 
@@ -95,6 +99,7 @@ export type SummaryResponse = {
   numeric: NumericSummary[];
   categorical: CategoricalSummary[];
   datetime: DatetimeSummary[];
+  unitNote?: string | null;
 };
 
 export type ColumnValuesResponse =
@@ -132,6 +137,7 @@ export type InsightItem = {
   strength?: number;
   title: string;
   detail: string;
+  unitNote?: string | null;
   evidence?: Record<string, unknown>;
   chartRequest: ChartRequest | null;
   explain?: ExplainPayload;
@@ -238,6 +244,7 @@ export type AutoBoardResponse = {
   rowsUsed: number;
   kpis: BoardKpi[];
   blocks: BoardBlock[];
+  unitNote?: string | null;
 };
 
 export type LlmStatus = {

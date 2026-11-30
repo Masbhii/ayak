@@ -77,6 +77,12 @@ export function AutoBoardPanel({
     <div className="space-y-6">
       <ErrorNotice error={boardError ?? null} />
 
+      {board?.unitNote ? (
+        <p className="rounded-[4px] border border-rule bg-paper px-3 py-2 text-xs text-ink-2">
+          {board.unitNote}
+        </p>
+      ) : null}
+
       {/* KPI Strip */}
       {board && board.kpis.length > 0 ? (
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

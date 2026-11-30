@@ -12,6 +12,7 @@ const MAX_BYTES = 10 * 1024 * 1024;
 interface UploadZoneProps {
   isUploading: boolean;
   error: ApiError | null;
+  llmEnabled?: boolean;
   onSelectFile: (file: File) => void;
   onUseSample: () => void;
 }
@@ -19,6 +20,7 @@ interface UploadZoneProps {
 export function UploadZone({
   isUploading,
   error,
+  llmEnabled = false,
   onSelectFile,
   onUseSample,
 }: UploadZoneProps) {
@@ -100,6 +102,13 @@ export function UploadZone({
             <p className="text-xs text-ink-2">
               Maksimal 10 MB dan 100.000 baris.
             </p>
+            {llmEnabled ? (
+              <p className="text-[11px] text-ink-2">
+                Server mengaktifkan Mode Tanya AI opsional (mati secara bawaan;
+                hanya mengirim nama kolom &amp; contoh kategori jika Anda
+                mengaktifkannya di langkah Grafik).
+              </p>
+            ) : null}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
