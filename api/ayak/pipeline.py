@@ -29,6 +29,7 @@ KNOWN_FIXES = {
     "drop_duplicates",
     "drop_empty_columns",
     "drop_empty_rows",
+    "drop_columns",
     "drop_rows_missing",
     "fill_missing",
     "unify_date_format",
@@ -280,6 +281,24 @@ def apply_step(
         ).rows(len(t_out)).exclude("baris kosong penuh", removed)
         msg = f"{fmt_id(removed)} baris kosong dihapus." if removed > 0 else "Tidak ada yang berubah."
 
+    elif fix == "drop_columns":
+        target = p.get("columns")
+        if not isinstance(target, list) or not target:
+            raise AppError(
+                "FIX_NOT_APPLICABLE", "Parameter 'columns' harus daftar kolom yang tidak kosong.", 422
+            )
+        cols = [_require_col(t_out, c) for c in target]
+        r_out = r_out.drop(columns=cols)
+        t_out = t_out.drop(columns=cols)
+        for c in cols:
+            types_out.pop(c, None)
+        changed_cells = len(cols) * rows_before
+        exp.uses(cols).step(
+            "Hapus kolom terpilih",
+            f"Menghapus {fmt_id(len(cols))} kolom: {', '.join(cols)}.",
+        ).rows(rows_before)
+        msg = f"{fmt_id(len(cols))} kolom ({', '.join(cols)}) dihapus."
+
     elif fix == "drop_rows_missing":
         target = p.get("columns", "any")
         if target == "any":
@@ -380,11 +399,13 @@ def apply_step(
             f"Mengisi {fmt_id(changed_cells)} sel kosong pada {fmt_id(len(target_cols))} kolom "
             f"dengan strategi '{strategy}'.",
         ).rows(rows_before)
-        msg = (
-            f"{fmt_id(changed_cells)} sel kosong diisi dengan {strategy}."
-            if changed_cells > 0
-            else "Tidak ada yang berubah."
-        )
+        has_cat_target = any(types_out.get(c) in ("categorical", "text") for c in target_cols)
+        if changed_cells > 0:
+            msg = f"{fmt_id(changed_cells)} sel kosong diisi dengan {strategy}."
+            if has_cat_target:
+                msg += " Peringatan: ini menambah nilai yang tidak ada di data asli."
+        else:
+            msg = "Tidak ada yang berubah."
 
     elif fix == "unify_date_format":
         col = _require_col(t_out, p.get("column"))

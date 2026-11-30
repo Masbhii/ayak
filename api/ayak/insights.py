@@ -1,15 +1,16 @@
-"""Deterministic, rule-based automatic insights (U1.4 & U2.3).
+"""Deterministic, rule-based automatic insights (U1.4, U2.3, Update 1.1 R1-R6).
 
 Rules & named thresholds:
-- trend: main datetime col x up to 5 numeric cols (excluding id_like/constant);
-  auto period (month if >=6m, week if >=6w, else day), >=6 periods, |change| >= 10%.
-- top_category: categorical (2-50 unique) x numeric sum > 0: top >= 30% or top-3 >= 80%.
-- dominant_value: categorical where one value >= 90% of non-null rows.
-- outliers: 1.5*IQR, n >= 20, >= 3 rows (never claims "salah").
-- strong_correlation: numeric pairs, n >= 30, |r| >= 0.7, max 3 pairs,
-  excludes identical columns (|r| >= 0.999999 -> flagged as duplicate column, not correlation),
-  always includes "korelasi bukan sebab-akibat".
-- missing: column with >= 20% missing.
+- R1: Only measure candidates (analyzer.is_measure_candidate) are selected automatically.
+- R2 (Opsi 2A): trend requires >=6 periods, >=60% filled periods (no zero-filling),
+  baseline >= 5% of overall mean (else suppressed), |change| >= 10%;
+  >1000% displayed as "lebih dari 10 kali lipat".
+- R3: 100% empty columns excluded from insights; >=20% missing columns consolidated into 1 insight.
+- R4: |r| >= 0.999 excluded from strong_correlation (reported in quality as derived/duplicate);
+  correlation r formatted strictly with 2 decimals ("0,80").
+- R5: top_category denominator is total measure across ALL rows in view with a valid measure;
+  missing categories reported explicitly as "(kosong)".
+- R6: Mixed currency/unit note attached to measure-aggregating insights when present.
 
 Max 8 insights, sorted deterministically by (-strength, kind, column).
 Zero causal language ("karena", "menyebabkan"). Every insight carries raw `evidence` and `explain`.
@@ -24,11 +25,14 @@ import pandas as pd
 
 from . import analyzer
 from .explain import Explain, fmt_id
-from .quality import OUTLIER_MIN_COUNT, OUTLIER_MIN_N, _is_id_like
+from .quality import DERIVED_MIN_ABS_R, OUTLIER_MIN_COUNT, OUTLIER_MIN_N
 
 MAX_INSIGHTS = 8
 TREND_MIN_PERIODS = 6
 TREND_MIN_CHANGE_PCT = 10.0
+TREND_MIN_FILLED_PERIODS_SHARE = 0.60
+TREND_MIN_BASELINE_SHARE = 0.05
+TREND_MAX_DISPLAY_PCT = 1000.0
 TOP_CAT_MIN_UNIQUE = 2
 TOP_CAT_MAX_UNIQUE = 50
 TOP_CAT_SINGLE_SHARE = 0.30
@@ -41,12 +45,14 @@ MISSING_INSIGHT_SHARE = 0.20
 
 
 def _primary_numeric(df: pd.DataFrame, types: dict[str, Any]) -> str | None:
-    num_cols = [c for c in df.columns if types.get(c) == "numeric"]
-    if not num_cols:
+    """Select the primary numeric measure candidate (never id/constant/empty per R1)."""
+    roles = analyzer.column_roles(df, types)
+    measure_cols = [c for c in df.columns if analyzer.is_measure_candidate(df, types, c, roles)]
+    if not measure_cols:
         return None
     best = None
     best_score = -1.0
-    for c in num_cols:
+    for c in measure_cols:
         s = df[c].dropna()
         if s.empty:
             continue
@@ -59,9 +65,12 @@ def _primary_numeric(df: pd.DataFrame, types: dict[str, Any]) -> str | None:
 
 
 def _categorical_candidates(df: pd.DataFrame, types: dict[str, Any]) -> list[str]:
+    roles = analyzer.column_roles(df, types)
     scored: list[tuple[int, str]] = []
     for c in df.columns:
         if types.get(c) not in ("categorical", "text"):
+            continue
+        if roles.get(c) in ("id", "constant", "empty"):
             continue
         uniq = int(df[c].nunique(dropna=True))
         if TOP_CAT_MIN_UNIQUE <= uniq <= 30:
@@ -70,17 +79,8 @@ def _categorical_candidates(df: pd.DataFrame, types: dict[str, Any]) -> list[str
     return [c for _, c in scored]
 
 
-def _excluded_cols(df: pd.DataFrame, types: dict[str, Any]) -> set[str]:
-    excluded: set[str] = set()
-    non_empty = df[~df.isna().all(axis=1)].drop_duplicates()
-    for c in df.columns:
-        s = df[c].dropna()
-        if len(s) == 0 or int(s.nunique()) <= 1:
-            excluded.add(c)
-            continue
-        if _is_id_like(non_empty[c], str(types.get(c, "categorical"))):
-            excluded.add(c)
-    return excluded
+def _fmt_r(val: float) -> str:
+    return f"{val:.2f}".replace(".", ",")
 
 
 def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
@@ -89,61 +89,90 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
     if n_rows == 0 or len(df.columns) == 0:
         return []
 
-    skip_cols = _excluded_cols(df, types)
+    roles = analyzer.column_roles(df, types)
+    unit_info = analyzer.detect_unit_column(df, types)
+    unit_note = unit_info["note"] if unit_info else None
     items: list[dict[str, Any]] = []
 
-    num_cols = [
-        c for c in df.columns if types.get(c) == "numeric" and c not in skip_cols and df[c].notna().sum() > 0
-    ]
+    num_cols = [c for c in df.columns if analyzer.is_measure_candidate(df, types, c, roles)]
     num_cols_by_count = sorted(num_cols, key=lambda c: (-int(df[c].notna().sum()), c))
-    cat_cols = [c for c in df.columns if types.get(c) in ("categorical", "text") and c not in skip_cols]
+    cat_cols = [
+        c for c in df.columns if types.get(c) in ("categorical", "text") and roles.get(c) == "dimension"
+    ]
     date_cols = [
         c for c in df.columns if types.get(c) == "datetime" and int(df[c].notna().sum()) >= TREND_MIN_PERIODS
     ]
 
-    # 1. Trend: primary datetime col x up to 5 numeric cols with most non-nulls
+    # 1. Trend (R2 — Opsi 2A: suppress if filled periods < 60% or baseline < 5% of overall mean)
     if date_cols and num_cols_by_count:
         dt_col = sorted(date_cols, key=lambda c: (-int(df[c].notna().sum()), list(df.columns).index(c)))[0]
         dt_valid = df[dt_col].dropna()
         span_days = (pd.Timestamp(dt_valid.max()) - pd.Timestamp(dt_valid.min())).days
         freq = "month" if span_days >= 180 else ("week" if span_days >= 42 else "day")
+        freq_code = analyzer.FREQS[freq]
+        kw: dict[str, str] = {"label": "left", "closed": "left"} if freq == "week" else {}
+        freq_id = {"month": "bulan", "week": "minggu", "day": "hari"}[freq]
 
         for ncol in num_cols_by_count[:5]:
             sub = df[[dt_col, ncol]].dropna()
             if sub.empty:
                 continue
-            try:
-                agg_res = analyzer.aggregate_by_time(sub, dt_col, ncol, "sum", freq)
-            except Exception:
+            rs = sub.set_index(dt_col)[ncol].resample(freq_code, **kw).sum(min_count=1)
+            total_periods = int(len(rs))
+            filled = rs.dropna()
+            filled_periods = int(len(filled))
+            if total_periods < TREND_MIN_PERIODS or filled_periods < TREND_MIN_PERIODS:
                 continue
-            vals = [float(v) for v in agg_res["values"]]
-            labels = agg_res["labels"]
-            if len(vals) < TREND_MIN_PERIODS:
+            if (filled_periods / total_periods) < TREND_MIN_FILLED_PERIODS_SHARE:
                 continue
+
+            vals = [float(v) for v in filled.values]
+            labels = [t.date().isoformat() for t in filled.index]
             k = max(1, len(vals) // 3)
             first_avg = float(np.mean(vals[:k]))
             last_avg = float(np.mean(vals[-k:]))
-            if first_avg == 0:
-                continue
+            overall_avg = float(np.mean(np.abs(vals)))
+            if overall_avg == 0 or abs(first_avg) < (overall_avg * TREND_MIN_BASELINE_SHARE):
+                continue  # Opsi 2A: suppress trend on near-zero baseline
+
             change_pct = ((last_avg - first_avg) / abs(first_avg)) * 100.0
             if abs(change_pct) < TREND_MIN_CHANGE_PCT:
                 continue
+
             direction = "naik" if change_pct > 0 else "turun"
             strength = min(1.0, abs(change_pct) / 50.0)
-            freq_id = {"month": "bulan", "week": "minggu", "day": "hari"}[freq]
             used = int(len(sub))
+            change_text = (
+                "lebih dari 10 kali lipat"
+                if abs(change_pct) > TREND_MAX_DISPLAY_PCT
+                else f"{fmt_id(abs(change_pct))}%"
+            )
+            sparse_note = (
+                f" (berdasarkan {fmt_id(used)} dari {fmt_id(n_rows)} baris terisi)"
+                if (used / n_rows) < 0.5
+                else ""
+            )
+            detail = (
+                f"Rata-rata {ncol} per {freq_id} {direction} {change_text} "
+                f"pada {k} {freq_id} terakhir dibanding {k} {freq_id} pertama "
+                f"({labels[0]} hingga {labels[-1]}){sparse_note}."
+            )
+            if unit_note:
+                detail = f"{detail} {unit_note}"
+
             exp = (
                 Explain()
                 .uses([dt_col, ncol])
                 .step(
                     f"Agregasi per {freq_id}",
                     f"Jumlahkan '{ncol}' per {freq_id} pada {fmt_id(used)} baris "
-                    f"({fmt_id(len(vals))} periode).",
+                    f"({fmt_id(filled_periods)} dari {fmt_id(total_periods)} periode terisi; "
+                    "periode tanpa data tidak diisi nol).",
                 )
                 .step(
                     "Bandingkan sepertiga awal dan akhir",
-                    f"Rata-rata {k} {freq_id} pertama ({fmt_id(first_avg)}) vs {k} {freq_id} terakhir "
-                    f"({fmt_id(last_avg)}): {direction} {fmt_id(abs(change_pct))}%.",
+                    f"Rata-rata {k} {freq_id} terisi pertama ({fmt_id(first_avg)}) vs "
+                    f"{k} {freq_id} terisi terakhir ({fmt_id(last_avg)}): {direction} {change_text}.",
                 )
                 .rows(used)
                 .exclude(f"nilai {dt_col} atau {ncol} kosong", n_rows - used)
@@ -155,14 +184,12 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                     "column": ncol,
                     "strength": round(strength, 4),
                     "title": f"Tren {direction} pada {ncol}",
-                    "detail": (
-                        f"Rata-rata {ncol} per {freq_id} {direction} {fmt_id(abs(change_pct))}% "
-                        f"pada {k} {freq_id} terakhir dibanding {k} {freq_id} pertama "
-                        f"({labels[0]} hingga {labels[-1]})."
-                    ),
+                    "detail": detail,
+                    "unitNote": unit_note,
                     "evidence": {
                         "freq": freq,
-                        "periods": len(vals),
+                        "totalPeriods": total_periods,
+                        "filledPeriods": filled_periods,
                         "windowSize": k,
                         "firstAvg": round(first_avg, 4),
                         "lastAvg": round(last_avg, 4),
@@ -173,42 +200,71 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
-    # 2. Top category: categorical (2-50 unique) x primary numeric sum > 0
+    # 2. Top category (R5: denominator = ALL rows in view with valid measure; "(kosong)" explicit)
     if cat_cols and num_cols_by_count:
         primary_num = num_cols_by_count[0]
         for ccol in cat_cols:
             uniq = int(df[ccol].nunique(dropna=True))
             if not (TOP_CAT_MIN_UNIQUE <= uniq <= TOP_CAT_MAX_UNIQUE):
                 continue
-            sub = df[[ccol, primary_num]].dropna()
+            sub = df[[ccol, primary_num]].dropna(subset=[primary_num])
             if sub.empty:
                 continue
-            grouped = sub.groupby(ccol, dropna=True)[primary_num].sum().sort_values(ascending=False)
-            total = float(grouped.sum())
-            if total <= 0 or (grouped < 0).any():
+            total = float(sub[primary_num].sum())
+            if total <= 0:
                 continue
-            top1_label = str(grouped.index[0])
-            top1_val = float(grouped.iloc[0])
+            labeled = sub[ccol].astype("string").fillna("(kosong)")
+            grouped = sub.groupby(labeled, dropna=False)[primary_num].sum().sort_values(ascending=False)
+            if (grouped < 0).any():
+                continue
+
+            non_empty_grouped = grouped.drop(labels=["(kosong)"], errors="ignore")
+            if non_empty_grouped.empty:
+                continue
+            top1_label = str(non_empty_grouped.index[0])
+            top1_val = float(non_empty_grouped.iloc[0])
             top1_share = top1_val / total
-            top3_share = float(grouped.iloc[:3].sum()) / total
+            top3_share = float(non_empty_grouped.iloc[:3].sum()) / total
+
+            empty_cat_rows = int(sub[ccol].isna().sum())
+            empty_cat_val = float(grouped.get("(kosong)", 0.0))
+            empty_cat_share = empty_cat_val / total
+            empty_row_share = empty_cat_rows / len(sub)
+
             if top1_share < TOP_CAT_SINGLE_SHARE and top3_share < TOP_CAT_TOP3_SHARE:
                 continue
+
             used = int(len(sub))
+            empty_clause = (
+                f" Sebanyak {fmt_id(empty_row_share * 100)}% baris ({fmt_id(empty_cat_rows)} baris) "
+                f"tidak punya nilai {ccol} ({fmt_id(empty_cat_share * 100)}% dari total)."
+                if empty_cat_rows > 0
+                else ""
+            )
+            detail = (
+                f"Kategori '{top1_label}' menyumbang {fmt_id(top1_share * 100)}% dari total {primary_num} "
+                f"(tiga teratas mencapai {fmt_id(top3_share * 100)}%).{empty_clause}"
+            )
+            if unit_note:
+                detail = f"{detail} {unit_note}"
+
             exp = (
                 Explain()
                 .uses([ccol, primary_num])
                 .step(
-                    "Kelompokkan dan jumlahkan",
-                    f"Kelompokkan {fmt_id(used)} baris menurut '{ccol}' dan jumlahkan '{primary_num}' "
-                    f"(total {fmt_id(total)}).",
+                    "Kelompokkan seluruh baris terisi ukuran",
+                    f"Menggunakan {fmt_id(used)} baris yang punya nilai '{primary_num}' "
+                    f"(total {fmt_id(total)}), termasuk {fmt_id(empty_cat_rows)} baris "
+                    f"dengan '{ccol}' kosong.",
                 )
                 .step(
-                    "Hitung pangsa kategori teratas",
-                    f"'{top1_label}' menyumbang {fmt_id(top1_share * 100)}%; "
-                    f"tiga teratas menyumbang {fmt_id(top3_share * 100)}%.",
+                    "Hitung pangsa terhadap seluruh baris",
+                    f"'{top1_label}' = {fmt_id(top1_val)} "
+                    f"({fmt_id(top1_share * 100)}% dari {fmt_id(total)}); "
+                    f"kelompok '(kosong)' = {fmt_id(empty_cat_val)} ({fmt_id(empty_cat_share * 100)}%).",
                 )
                 .rows(used)
-                .exclude(f"nilai {ccol} atau {primary_num} kosong", n_rows - used)
+                .exclude(f"nilai {primary_num} kosong", n_rows - used)
             )
             items.append(
                 {
@@ -217,17 +273,16 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                     "column": ccol,
                     "strength": round(top1_share, 4),
                     "title": f"Konsentrasi nilai pada {ccol}",
-                    "detail": (
-                        f"Kategori '{top1_label}' menyumbang {fmt_id(top1_share * 100)}% "
-                        f"dari total {primary_num} "
-                        f"(tiga teratas mencapai {fmt_id(top3_share * 100)}%)."
-                    ),
+                    "detail": detail,
+                    "unitNote": unit_note,
                     "evidence": {
                         "topCategory": top1_label,
                         "topValue": round(top1_val, 4),
                         "total": round(total, 4),
                         "topShare": round(top1_share, 4),
                         "top3Share": round(top3_share, 4),
+                        "emptyCategoryRows": empty_cat_rows,
+                        "emptyCategoryShare": round(empty_cat_share, 4),
                     },
                     "chartRequest": {"type": "bar", "x": ccol, "y": primary_num, "agg": "sum", "topN": 15},
                     "explain": exp.to_dict(),
@@ -329,65 +384,35 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
-    # 5. Strong correlation: numeric pairs, n >= 30, |r| >= 0.7, max 3 pairs
+    # 5. Strong correlation (R4: exclude |r| >= 0.999 derived/duplicate pairs; format r to 2 decimals)
     if len(num_cols) >= 2:
         corr_matrix = df[num_cols].corr(numeric_only=True)
-        corr_candidates: list[tuple[float, str, str, float, int, bool]] = []
+        corr_candidates: list[tuple[float, str, str, float, int]] = []
         for i, c1 in enumerate(num_cols):
             for c2 in num_cols[i + 1 :]:
                 raw_r = corr_matrix.loc[c1, c2]
-                if pd.isna(raw_r) or abs(float(raw_r)) < CORR_MIN_ABS_R:
+                if pd.isna(raw_r):
+                    continue
+                abs_r = abs(float(raw_r))
+                if abs_r < CORR_MIN_ABS_R or abs_r >= DERIVED_MIN_ABS_R:
                     continue
                 pair = df[[c1, c2]].dropna()
                 n_pair = int(len(pair))
                 if n_pair < CORR_MIN_N:
                     continue
-                r_val = float(raw_r)
-                identical = bool((pair[c1].to_numpy() == pair[c2].to_numpy()).all())
-                corr_candidates.append((abs(r_val), c1, c2, r_val, n_pair, identical))
+                corr_candidates.append((abs_r, c1, c2, float(raw_r), n_pair))
 
         corr_candidates.sort(key=lambda x: (-x[0], x[1], x[2]))
-        added_corr = 0
-        for abs_r, c1, c2, r_val, n_pair, identical in corr_candidates:
-            if identical:
-                exp = (
-                    Explain()
-                    .uses([c1, c2])
-                    .step(
-                        "Bandingkan nilai pasangan kolom",
-                        f"Pada {fmt_id(n_pair)} baris terisi, '{c1}' dan '{c2}' identik (r = 1,00).",
-                    )
-                    .rows(n_pair)
-                    .exclude(f"nilai {c1} atau {c2} kosong", n_rows - n_pair)
-                )
-                items.append(
-                    {
-                        "id": f"duplicate-col-{c1}-{c2}",
-                        "kind": "duplicate_column",
-                        "column": c1,
-                        "strength": 0.95,
-                        "title": f"Kolom duplikat: {c1} dan {c2}",
-                        "detail": (
-                            f"Kolom '{c1}' dan '{c2}' berisi nilai identik pada seluruh "
-                            f"{fmt_id(n_pair)} baris terisi."
-                        ),
-                        "evidence": {"columnA": c1, "columnB": c2, "r": 1.0, "n": n_pair},
-                        "chartRequest": None,
-                        "explain": exp.to_dict(),
-                    }
-                )
-                continue
-            if added_corr >= CORR_MAX_PAIRS:
-                continue
-            added_corr += 1
+        for abs_r, c1, c2, r_val, n_pair in corr_candidates[:CORR_MAX_PAIRS]:
             sign = "searah (positif)" if r_val > 0 else "berlawanan (negatif)"
+            r_str = _fmt_r(r_val)
             exp = (
                 Explain()
                 .uses([c1, c2])
                 .step(
                     "Hitung korelasi Pearson",
                     f"Dari {fmt_id(n_pair)} baris berpasangan terisi antara '{c1}' dan '{c2}', "
-                    f"diperoleh r = {fmt_id(r_val, 2)}.",
+                    f"diperoleh r = {r_str}.",
                 )
                 .rows(n_pair)
                 .exclude(f"nilai {c1} atau {c2} kosong", n_rows - n_pair)
@@ -400,7 +425,7 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                     "strength": round(abs_r, 4),
                     "title": f"Korelasi kuat: {c1} & {c2}",
                     "detail": (
-                        f"Kolom '{c1}' dan '{c2}' bergerak {sign} (Pearson r = {fmt_id(r_val, 2)}, "
+                        f"Kolom '{c1}' dan '{c2}' bergerak {sign} (Pearson r = {r_str}, "
                         f"n = {fmt_id(n_pair)}). Catatan: korelasi bukan sebab-akibat."
                     ),
                     "evidence": {"columnA": c1, "columnB": c2, "r": round(r_val, 4), "n": n_pair},
@@ -409,41 +434,57 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 }
             )
 
-    # 6. Missing: columns with >= 20% missing
+    # 6. Consolidated missing summary (R3: exclude 100% empty columns; at most 1 concise insight)
+    partial_missing: list[tuple[str, int, float]] = []
     for col in df.columns:
+        if roles.get(col) == "empty":
+            continue
         miss = int(df[col].isna().sum())
         share = miss / n_rows
-        if share >= MISSING_INSIGHT_SHARE:
-            exp = (
-                Explain()
-                .uses([col])
-                .step(
-                    "Hitung persentase kosong",
-                    f"Kolom '{col}' memiliki {fmt_id(miss)} sel kosong dari {fmt_id(n_rows)} baris "
-                    f"({fmt_id(share * 100)}%).",
-                )
-                .rows(n_rows)
+        if MISSING_INSIGHT_SHARE <= share < 1.0:
+            partial_missing.append((col, miss, share))
+
+    if partial_missing:
+        partial_missing.sort(key=lambda x: (-x[2], x[0]))
+        cols_list = [c for c, _, _ in partial_missing]
+        top_col, top_miss, top_share = partial_missing[0]
+        names_preview = ", ".join(cols_list[:4])
+        more = f" (+{len(cols_list) - 4} lainnya)" if len(cols_list) > 4 else ""
+        exp = (
+            Explain()
+            .uses(cols_list)
+            .step(
+                "Ringkas kolom bernilai kosong tinggi",
+                f"Ditemukan {fmt_id(len(cols_list))} kolom dengan ≥ 20% nilai kosong "
+                f"(tertinggi: '{top_col}' {fmt_id(top_share * 100)}%).",
             )
-            items.append(
-                {
-                    "id": f"missing-{col}",
-                    "kind": "missing",
-                    "column": col,
-                    "strength": round(share, 4),
-                    "title": f"Banyak nilai kosong di {col}",
-                    "detail": (
-                        f"Kolom '{col}' memiliki {fmt_id(share * 100)}% nilai kosong "
-                        f"({fmt_id(miss)} baris). Periksa opsi perbaikan di panel Bersihkan."
-                    ),
-                    "evidence": {"missing": miss, "total": n_rows, "share": round(share, 4)},
-                    "chartRequest": None,
-                    "explain": exp.to_dict(),
-                }
-            )
+            .rows(n_rows)
+        )
+        items.append(
+            {
+                "id": "missing-summary",
+                "kind": "missing",
+                "column": top_col,
+                "strength": round(top_share, 4),
+                "title": f"{fmt_id(len(cols_list))} kolom punya banyak nilai kosong",
+                "detail": (
+                    f"Kolom dengan ≥ 20% nilai kosong: {names_preview}{more} "
+                    f"(tertinggi '{top_col}' {fmt_id(top_share * 100)}%). "
+                    "Tinjau opsi perbaikan di panel Bersihkan."
+                ),
+                "evidence": {
+                    "columns": cols_list,
+                    "topColumn": top_col,
+                    "topMissing": top_miss,
+                    "topShare": round(top_share, 4),
+                },
+                "chartRequest": None,
+                "explain": exp.to_dict(),
+            }
+        )
 
     items.sort(key=lambda x: (-float(x["strength"]), str(x["kind"]), str(x["column"] or "")))
     return items[:MAX_INSIGHTS]
 
 
-# Backwards-compatible alias for existing v2 routes until U2 updates routes
 generate_insights = insights

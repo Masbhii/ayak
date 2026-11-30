@@ -1,0 +1,33 @@
+{
+  "rows": 442,
+  "columns": 21,
+  "idColumns": [
+    "order_number"
+  ],
+  "emptyColumns": [
+    "trigger_price",
+    "tp",
+    "sl"
+  ],
+  "constantColumns": [
+    "order_type",
+    "paid_from",
+    "usd_idr_conversion_rate"
+  ],
+  "currencyCounts": {
+    "IDR": 408,
+    "USD": 34
+  },
+  "sourceEmptyRows": 151,
+  "sourceTopShare": 0.6518,
+  "sourceEmptyShare": 0.3003,
+  "derivedPair": [
+    "fees",
+    "taxes"
+  ],
+  "derivedRatio": 0.11,
+  "highDispersionColumns": [
+    "quantity"
+  ],
+  "feesFilledRows": 88
+}

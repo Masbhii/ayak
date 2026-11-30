@@ -140,7 +140,7 @@ def test_insights_rules_boundaries_and_invariants() -> None:
     # 36 monthly rows: trend, correlation, identical col, dominant value, id_like, constant
     dates = pd.date_range("2023-01-01", periods=36, freq="MS")
     x = np.linspace(100.0, 220.0, 36)
-    y = x * 2.0 + rng.normal(0, 3.0, 36)
+    y = x * 2.0 + rng.normal(0, 25.0, 36)
     df = pd.DataFrame(
         {
             "id_baris": [f"ID-{i:04d}" for i in range(36)],
@@ -174,7 +174,10 @@ def test_insights_rules_boundaries_and_invariants() -> None:
     assert "top_category" in kinds
     assert "dominant_value" in kinds
     assert "strong_correlation" in kinds
-    assert "duplicate_column" in kinds
+    # R4: duplicate_column belongs in quality_report (Periksa), not insights
+    assert "duplicate_column" not in kinds
+    q_res = quality_report(df.astype("string"), df, types)
+    assert "duplicate_column" in {iss["code"] for iss in q_res["issues"]}
 
     for item in res1:
         assert item["column"] not in ("id_baris", "konstan")

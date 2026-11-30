@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from .analyzer import is_id_like_series
 from .cleaner import completeness_pct
 from .explain import Explain, fmt_id
 from .loader import _clean_number_text
@@ -23,12 +24,15 @@ SEVERITY_ORDER = {"problem": 0, "warning": 1, "info": 2}
 
 MISSING_INFO_SHARE = 0.20
 MISSING_WARN_SHARE = 0.50
+MISSING_DROP_SHARE = 0.80
 MIXED_FORMAT_MIN_SHARE = 0.02
 MIXED_FORMAT_MIN_COVERAGE = 0.80
 OUTLIER_MIN_N = 20
 OUTLIER_MIN_COUNT = 3
-ID_LIKE_MIN_N = 20
-ID_LIKE_UNIQUE_RATIO = 0.95
+DERIVED_MIN_N = 20
+DERIVED_MIN_ABS_R = 0.999
+DERIVED_MAX_RATIO_CV = 0.01
+HIGH_DISPERSION_RATIO = 1000.0
 
 _DATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("iso", re.compile(r"^\d{4}-\d{1,2}-\d{1,2}(?:[T\s].*)?$")),
@@ -72,18 +76,8 @@ def _classify_number_pattern(raw_val: str) -> str | None:
     return "plain"
 
 
-def _is_id_like(series: pd.Series, col_type: str) -> bool:
-    if col_type == "datetime":
-        return False
-    s = series.dropna()
-    n = len(s)
-    if n < ID_LIKE_MIN_N:
-        return False
-    if col_type == "numeric":
-        arr = s.to_numpy(dtype=float, copy=False)
-        if not np.all(np.isfinite(arr)) or not np.all(arr == np.floor(arr)):
-            return False
-    return (int(s.nunique()) / n) > ID_LIKE_UNIQUE_RATIO
+def _is_id_like(series: pd.Series, col_type: str, col_name: str = "") -> bool:
+    return is_id_like_series(series, col_type, col_name=col_name)
 
 
 def quality_report(
@@ -207,13 +201,24 @@ def quality_report(
         t_series = typed[col]
         r_series = raw[col] if col in raw.columns else t_series.astype("string")
 
-        # 1. Missing values (>=20% info, >=50% warning)
+        # 1. Missing values (>=20% info, >=50% warning; >=80% -> drop_columns, <50% -> fill_missing)
         miss_count = int(t_series.isna().sum())
         miss_share = miss_count / n_rows
         if miss_share >= MISSING_INFO_SHARE:
             sev = "warning" if miss_share >= MISSING_WARN_SHARE else "info"
-            strategy = "median" if col_type == "numeric" else "mode"
-            fix = {"fix": "fill_missing", "params": {"column": col, "strategy": strategy}}
+            if miss_share >= MISSING_DROP_SHARE:
+                fix: dict[str, Any] | None = {"fix": "drop_columns", "params": {"columns": [col]}}
+            elif miss_share < MISSING_WARN_SHARE:
+                strategy = "median" if col_type == "numeric" else "mode"
+                fix = {"fix": "fill_missing", "params": {"column": col, "strategy": strategy}}
+            else:
+                fix = None
+            msg = f"Kolom '{col}' memiliki {fmt_id(miss_count)} nilai kosong ({fmt_id(miss_share * 100)}%)."
+            if col_type in ("categorical", "text") and miss_share < MISSING_DROP_SHARE:
+                msg += (
+                    " Nilai kosong bisa jadi memang tidak berlaku untuk jenis baris tertentu; "
+                    "periksa sebelum mengisi."
+                )
             exp = (
                 Explain()
                 .uses([col])
@@ -226,16 +231,13 @@ def quality_report(
             )
             issues.append(
                 {
-                    "id": _stable_id("missing", col, fix["params"]),
+                    "id": _stable_id("missing", col, fix["params"] if fix else None),
                     "code": "missing",
                     "severity": sev,
                     "column": col,
                     "count": miss_count,
                     "share": round(miss_share, 4),
-                    "message": (
-                        f"Kolom '{col}' memiliki {fmt_id(miss_count)} nilai kosong "
-                        f"({fmt_id(miss_share * 100)}%)."
-                    ),
+                    "message": msg,
                     "fix": fix,
                     "explain": exp.to_dict(),
                 }
@@ -537,9 +539,10 @@ def quality_report(
 
         # 9. ID-like column (unique ratio > 0.95 on deduplicated non-empty rows)
         col_issue_codes = {i["code"] for i in issues if i["column"] == col}
-        if not (col_issue_codes & {"mixed_date_formats", "mixed_number_formats"}) and _is_id_like(
-            dedup_non_empty[col], col_type
-        ):
+        is_id_col = not (col_issue_codes & {"mixed_date_formats", "mixed_number_formats"}) and _is_id_like(
+            dedup_non_empty[col], col_type, col_name=col
+        )
+        if is_id_col:
             id_like_cols.append(col)
             uniq_n = int(dedup_non_empty[col].nunique(dropna=True))
             denom = int(dedup_non_empty[col].notna().sum())
@@ -570,6 +573,137 @@ def quality_report(
                     "explain": exp.to_dict(),
                 }
             )
+
+        # 10. High dispersion (R6.2: max / median > 1000 on measure numeric columns)
+        if col_type == "numeric" and not is_id_col and col not in constant_cols:
+            num_s = t_series.dropna()
+            n_num = int(len(num_s))
+            if n_num >= OUTLIER_MIN_N:
+                med_val = float(num_s.median())
+                max_val = float(num_s.max())
+                if med_val > 0 and (max_val / med_val) > HIGH_DISPERSION_RATIO:
+                    ratio_disp = max_val / med_val
+                    exp = (
+                        Explain()
+                        .uses([col])
+                        .step(
+                            "Bandingkan maksimum dan median",
+                            f"Maksimum '{col}' = {fmt_id(max_val)} vs median = {fmt_id(med_val)} "
+                            f"(rasio {fmt_id(ratio_disp)}×).",
+                        )
+                        .rows(n_num)
+                        .exclude("nilai kosong", n_rows - n_num)
+                    )
+                    issues.append(
+                        {
+                            "id": _stable_id("high_dispersion", col),
+                            "code": "high_dispersion",
+                            "severity": "info",
+                            "column": col,
+                            "count": n_num,
+                            "share": round(n_num / n_rows, 4),
+                            "message": (
+                                f"Kolom '{col}' memiliki sebaran sangat lebar "
+                                f"(maks {fmt_id(max_val)} vs median {fmt_id(med_val)}); "
+                                "kemungkinan mencampur satuan berbeda."
+                            ),
+                            "fix": None,
+                            "details": {"max": max_val, "median": med_val, "ratio": round(ratio_disp, 2)},
+                            "explain": exp.to_dict(),
+                        }
+                    )
+
+    # --- Pairwise derived / duplicate numeric column detection (R4) ---
+    measure_cols = [
+        c
+        for c in typed.columns
+        if types.get(c) == "numeric"
+        and c not in empty_cols
+        and c not in constant_cols
+        and c not in id_like_cols
+    ]
+    if len(measure_cols) >= 2:
+        corr_mat = typed[measure_cols].corr(numeric_only=True)
+        for i, c1 in enumerate(measure_cols):
+            for c2 in measure_cols[i + 1 :]:
+                r_raw = corr_mat.loc[c1, c2]
+                if pd.isna(r_raw) or abs(float(r_raw)) < DERIVED_MIN_ABS_R:
+                    continue
+                pair = typed[[c1, c2]].dropna()
+                n_pair = int(len(pair))
+                if n_pair < DERIVED_MIN_N:
+                    continue
+                a = pair[c1].to_numpy(dtype=float)
+                b = pair[c2].to_numpy(dtype=float)
+                if np.allclose(a, b, rtol=1e-9, atol=1e-12):
+                    exp = (
+                        Explain()
+                        .uses([c1, c2])
+                        .step(
+                            "Bandingkan nilai pasangan kolom",
+                            f"Pada seluruh {fmt_id(n_pair)} baris terisi, '{c1}' dan '{c2}' identik.",
+                        )
+                        .rows(n_pair)
+                        .exclude(f"nilai {c1} atau {c2} kosong", n_rows - n_pair)
+                    )
+                    issues.append(
+                        {
+                            "id": _stable_id("duplicate_column", f"{c1}:{c2}"),
+                            "code": "duplicate_column",
+                            "severity": "info",
+                            "column": c2,
+                            "count": n_pair,
+                            "share": round(n_pair / n_rows, 4),
+                            "message": (
+                                f"Kolom '{c2}' identik dengan '{c1}' pada seluruh "
+                                f"{fmt_id(n_pair)} baris terisi."
+                            ),
+                            "fix": None,
+                            "details": {"columnA": c1, "columnB": c2, "n": n_pair},
+                            "explain": exp.to_dict(),
+                        }
+                    )
+                    continue
+                nz = a != 0
+                if int(nz.sum()) >= 10:
+                    ratios = b[nz] / a[nz]
+                    mean_ratio = float(np.mean(ratios))
+                    std_ratio = float(np.std(ratios))
+                    if abs(mean_ratio) > 0 and (std_ratio / abs(mean_ratio)) < DERIVED_MAX_RATIO_CV:
+                        n_nz = int(nz.sum())
+                        exp = (
+                            Explain()
+                            .uses([c1, c2])
+                            .step(
+                                "Periksa rasio pasangan kolom",
+                                f"Pada {fmt_id(n_nz)} baris berpasangan, rasio '{c2}/{c1}' "
+                                f"konstan ≈ {fmt_id(mean_ratio, 2)} (CV < 1%).",
+                            )
+                            .rows(n_pair)
+                            .exclude(f"nilai {c1} atau {c2} kosong", n_rows - n_pair)
+                        )
+                        issues.append(
+                            {
+                                "id": _stable_id("derived_column", f"{c1}:{c2}"),
+                                "code": "derived_column",
+                                "severity": "info",
+                                "column": c2,
+                                "count": n_pair,
+                                "share": round(n_pair / n_rows, 4),
+                                "message": (
+                                    f"Kolom '{c2}' tampak turunan dari '{c1}' "
+                                    f"(selalu ≈ {fmt_id(mean_ratio, 2)} × {c1}, {fmt_id(n_pair)} baris)."
+                                ),
+                                "fix": None,
+                                "details": {
+                                    "columnA": c1,
+                                    "columnB": c2,
+                                    "ratio": round(mean_ratio, 4),
+                                    "n": n_pair,
+                                },
+                                "explain": exp.to_dict(),
+                            }
+                        )
 
     issues.sort(key=lambda x: (SEVERITY_ORDER.get(x["severity"], 9), -int(x["count"]), x["column"] or ""))
     return {

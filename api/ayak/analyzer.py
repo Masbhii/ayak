@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -12,27 +12,148 @@ from .explain import Explain, fmt_id
 
 AGGS = ("sum", "mean", "median", "count")
 FREQS = {"day": "D", "week": "W-MON", "month": "MS"}
+ColRole = Literal["measure", "dimension", "id", "constant", "empty"]
+
+ID_LIKE_MIN_N = 20
+ID_LIKE_UNIQUE_RATIO = 0.95
+_ID_NAME_TOKENS = ("id", "kode", "code", "nomor", "number", "no", "trx", "ref", "sku", "invoice")
+_UNIT_NAME_TOKENS = ("currency", "mata_uang", "unit", "satuan")
+_ISO_CURRENCIES = {
+    "IDR",
+    "USD",
+    "EUR",
+    "SGD",
+    "GBP",
+    "JPY",
+    "AUD",
+    "MYR",
+    "THB",
+    "CNY",
+    "HKD",
+    "KRW",
+    "CAD",
+    "CHF",
+}
+
+
+def _name_has_token(col_name: str, tokens: tuple[str, ...]) -> bool:
+    parts = [p for p in col_name.lower().split("_") if p]
+    return any(p in tokens for p in parts) or any(t in col_name.lower() for t in ("mata_uang", "currency"))
+
+
+def is_id_like_series(series: pd.Series, col_type: str, col_name: str = "") -> bool:
+    """Detect ID columns (text or integer IDs) without false-flagging continuous or random metrics."""
+    if col_type == "datetime":
+        return False
+    s = series.dropna()
+    n = len(s)
+    if n < ID_LIKE_MIN_N:
+        return False
+    if (int(s.nunique()) / n) <= ID_LIKE_UNIQUE_RATIO:
+        return False
+    if col_type == "numeric":
+        arr = s.to_numpy(dtype=float, copy=False)
+        if not np.all(np.isfinite(arr)) or not np.all(arr == np.floor(arr)):
+            return False
+        name_hint = _name_has_token(col_name, _ID_NAME_TOKENS)
+        diffs = np.diff(arr)
+        mostly_mono = len(diffs) > 0 and (
+            float(np.mean(diffs >= 0)) >= 0.90 or float(np.mean(diffs <= 0)) >= 0.90
+        )
+        span_consecutive = float(arr.max() - arr.min()) <= max(n * 2.0, 100.0)
+        return name_hint or mostly_mono or span_consecutive
+    return True
+
+
+def column_roles(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, ColRole]:
+    """Classify every column into measure | dimension | id | constant | empty (R1)."""
+    roles: dict[str, ColRole] = {}
+    if df.empty:
+        for c in df.columns:
+            roles[c] = "empty"
+        return roles
+    non_empty = df[~df.isna().all(axis=1)]
+    dedup = non_empty.drop_duplicates()
+    for c in df.columns:
+        col_type = str(types.get(c, "categorical"))
+        s = df[c]
+        n_valid = int(s.notna().sum())
+        if n_valid == 0:
+            roles[c] = "empty"
+        elif n_valid >= 2 and int(s.nunique(dropna=True)) == 1:
+            roles[c] = "constant"
+        elif is_id_like_series(dedup[c], col_type, col_name=c):
+            roles[c] = "id"
+        elif col_type == "numeric":
+            roles[c] = "measure"
+        else:
+            roles[c] = "dimension"
+    return roles
+
+
+def is_measure_candidate(
+    df: pd.DataFrame,
+    types: dict[str, Any],
+    col: str,
+    roles: dict[str, ColRole] | None = None,
+) -> bool:
+    """Single source of truth for automatic numeric measure selection (R1)."""
+    if col not in df.columns or types.get(col) != "numeric":
+        return False
+    r = roles if roles is not None else column_roles(df, types)
+    return r.get(col) == "measure"
+
+
+def detect_unit_column(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, Any] | None:
+    """Detect mixed currency/unit column (2-5 unique values, >1 present) for R6 notes."""
+    for c in df.columns:
+        if types.get(c) not in ("categorical", "text"):
+            continue
+        s = df[c].dropna().astype(str).str.strip()
+        if s.empty:
+            continue
+        vc = s.value_counts()
+        uniq_vals = [str(v) for v in vc.index.tolist()]
+        if not (2 <= len(uniq_vals) <= 5):
+            continue
+        is_iso = all(v.upper() in _ISO_CURRENCIES for v in uniq_vals)
+        name_match = _name_has_token(c, _UNIT_NAME_TOKENS)
+        if is_iso or name_match:
+            counts = {str(k): int(v) for k, v in vc.items()}
+            parts = ", ".join(f"{k} {fmt_id(v)}" for k, v in counts.items())
+            return {
+                "column": c,
+                "counts": counts,
+                "note": (
+                    f"Kolom ini mencampur beberapa satuan ({parts}); angka gabungan mungkin tidak bermakna."
+                ),
+            }
+    return None
 
 
 def _num(x: Any) -> float | None:
     return None if x is None or pd.isna(x) else float(x)
 
 
-def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, Any]:
     numeric: list[dict[str, Any]] = []
     categorical: list[dict[str, Any]] = []
     dates: list[dict[str, Any]] = []
+    roles = column_roles(df, types)
+    unit_info = detect_unit_column(df, types)
     for c, t in types.items():
         if c not in df.columns:
             continue
         s = df[c]
         valid_n = int(s.notna().sum())
         miss_n = int(s.isna().sum())
-        base = {"column": c, "count": valid_n, "missing": miss_n}
+        role = roles.get(c, "dimension")
+        base = {"column": c, "role": role, "count": valid_n, "missing": miss_n}
         if t == "numeric":
-            mean_v = _num(s.mean())
-            median_v = _num(s.median())
-            std_v = _num(s.std(ddof=1)) if valid_n >= 2 else None
+            is_id = role == "id"
+            mean_v = None if is_id else _num(s.mean())
+            median_v = None if is_id else _num(s.median())
+            std_v = None if (is_id or valid_n < 2) else _num(s.std(ddof=1))
             min_v = _num(s.min())
             max_v = _num(s.max())
             exp = (
@@ -43,14 +164,19 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, list[dict[st
                     f"Menggunakan {fmt_id(valid_n)} baris terisi pada '{c}'; "
                     f"{fmt_id(miss_n)} baris kosong dikecualikan.",
                 )
-                .step(
+            )
+            if is_id:
+                exp.step(
+                    "Kolom pengenal (ID)",
+                    "Kolom ini berperan sebagai ID; rata-rata, median, dan simpangan baku disembunyikan.",
+                )
+            else:
+                exp.step(
                     "Hitung statistik angka",
                     "Rata-rata = jumlah dibagi n; median = nilai tengah; "
                     "simpangan baku memakai rumus sampel (ddof=1); min dan maks dari nilai ekstrem.",
                 )
-                .rows(valid_n)
-                .exclude(f"nilai {c} kosong", miss_n)
-            )
+            exp.rows(valid_n).exclude(f"nilai {c} kosong", miss_n)
             numeric.append(
                 {
                     **base,
@@ -59,6 +185,7 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, list[dict[st
                     "std": std_v,
                     "min": min_v,
                     "max": max_v,
+                    "unitNote": None if is_id else (unit_info["note"] if unit_info else None),
                     "explain": exp.to_dict(),
                 }
             )
@@ -111,7 +238,12 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, list[dict[st
                     "explain": exp.to_dict(),
                 }
             )
-    return {"numeric": numeric, "categorical": categorical, "datetime": dates}
+    return {
+        "numeric": numeric,
+        "categorical": categorical,
+        "datetime": dates,
+        "unitNote": unit_info["note"] if unit_info else None,
+    }
 
 
 def column_values(

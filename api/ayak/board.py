@@ -9,7 +9,7 @@ from typing import Any
 
 import pandas as pd
 
-from . import chart_data
+from . import analyzer, chart_data
 from .errors import AppError
 from .insights import _categorical_candidates, _primary_numeric
 
@@ -26,6 +26,7 @@ def build_auto_board(
     primary_num = _primary_numeric(filtered, types)
     cat_cols = _categorical_candidates(filtered, types)
     date_cols = [c for c in filtered.columns if types.get(c) == "datetime" and filtered[c].notna().sum() >= 2]
+    unit_info = analyzer.detect_unit_column(filtered, types)
 
     kpis: list[dict[str, Any]] = [
         {"id": "rows", "label": "Baris aktif", "value": int(len(filtered)), "format": "int"},
@@ -146,4 +147,5 @@ def build_auto_board(
         "rowsUsed": int(len(filtered)),
         "kpis": kpis,
         "blocks": blocks,
+        "unitNote": unit_info["note"] if unit_info else None,
     }

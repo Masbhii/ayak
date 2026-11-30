@@ -89,6 +89,7 @@ def _build_meta(session: DatasetSession) -> DatasetMeta:
     view = session.get_view()
     eff_types = session.get_effective_types()
     df = view.df
+    roles = analyzer.column_roles(df, eff_types)
     n_rows = len(df)
     columns = []
     for col in df.columns:
@@ -99,6 +100,7 @@ def _build_meta(session: DatasetSession) -> DatasetMeta:
                 "name": col,
                 "originalName": session.original_names.get(col, col),
                 "type": eff_types[col],
+                "role": roles.get(col, "dimension"),
                 "missing": missing,
                 "missingPct": missing_pct,
             }

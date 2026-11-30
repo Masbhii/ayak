@@ -5,6 +5,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
+from .analyzer import ColRole
 from .cleaner import MissingStrategy
 from .loader import ColType
 
@@ -22,6 +23,7 @@ class ColumnMeta(CamelModel):
     name: str
     original_name: str
     type: ColType
+    role: ColRole = "dimension"
     missing: int
     missing_pct: float
 
