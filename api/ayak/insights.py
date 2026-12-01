@@ -24,7 +24,7 @@ import numpy as np
 import pandas as pd
 
 from . import analyzer
-from .explain import Explain, fmt_id
+from .explain import Explain, fmt_id, fmt_pct_id
 from .quality import (
     DERIVED_MIN_ABS_R,
     OUTLIER_MAX_SHARE,
@@ -39,7 +39,9 @@ TREND_MIN_CHANGE_PCT = 10.0
 TREND_MIN_FILLED_PERIODS_SHARE = 0.60
 TREND_MIN_BASELINE_SHARE = 0.05
 TREND_MAX_DISPLAY_PCT = 1000.0
-TOP_CAT_MIN_UNIQUE = 2
+TREND_MAX_MEAN_MEDIAN_RATIO = 3.0
+TOP_CAT_MIN_UNIQUE = 3
+TOP_CAT_TOP3_MIN_UNIQUE = 4
 TOP_CAT_MAX_UNIQUE = 50
 TOP_CAT_SINGLE_SHARE = 0.30
 TOP_CAT_TOP3_SHARE = 0.80
@@ -98,7 +100,8 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
 
     roles = analyzer.column_roles(df, types)
     unit_info = analyzer.detect_unit_column(df, types)
-    unit_note = unit_info["note"] if unit_info else None
+    unit_col = str(unit_info["column"]) if unit_info else None
+    short_unit_note = str(unit_info["shortNote"]) if unit_info else None
     items: list[dict[str, Any]] = []
 
     num_cols = [c for c in df.columns if analyzer.is_measure_candidate(df, types, c, roles)]
@@ -110,7 +113,7 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
         c for c in df.columns if types.get(c) == "datetime" and int(df[c].notna().sum()) >= TREND_MIN_PERIODS
     ]
 
-    # 1. Trend (R2 — Opsi 2A: suppress if filled periods < 60% or baseline < 5% of overall mean)
+    # 1. Trend (R2 + R15: period median; suppress if sparse, tiny baseline, or outlier-driven)
     if date_cols and num_cols_by_count:
         dt_col = sorted(date_cols, key=lambda c: (-int(df[c].notna().sum()), list(df.columns).index(c)))[0]
         dt_valid = df[dt_col].dropna()
@@ -124,35 +127,52 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
             sub = df[[dt_col, ncol]].dropna()
             if sub.empty:
                 continue
-            rs = sub.set_index(dt_col)[ncol].resample(freq_code, **kw).sum(min_count=1)
-            total_periods = int(len(rs))
-            filled = rs.dropna()
-            filled_periods = int(len(filled))
+            indexed = sub.set_index(dt_col)[ncol]
+            rs_med = indexed.resample(freq_code, **kw).median()
+            rs_mean = indexed.resample(freq_code, **kw).mean()
+            total_periods = int(len(rs_med))
+            filled_med = rs_med.dropna()
+            filled_periods = int(len(filled_med))
             if total_periods < TREND_MIN_PERIODS or filled_periods < TREND_MIN_PERIODS:
                 continue
             if (filled_periods / total_periods) < TREND_MIN_FILLED_PERIODS_SHARE:
                 continue
 
-            vals = [float(v) for v in filled.values]
-            labels = [t.date().isoformat() for t in filled.index]
-            k = max(1, len(vals) // 3)
-            first_avg = float(np.mean(vals[:k]))
-            last_avg = float(np.mean(vals[-k:]))
-            overall_avg = float(np.mean(np.abs(vals)))
-            if overall_avg == 0 or abs(first_avg) < (overall_avg * TREND_MIN_BASELINE_SHARE):
-                continue  # Opsi 2A: suppress trend on near-zero baseline
+            filled_mean = rs_mean.loc[filled_med.index]
+            vals_med = [float(v) for v in filled_med.values]
+            vals_mean = [float(v) for v in filled_mean.values]
+            labels = [t.date().isoformat() for t in filled_med.index]
+            k = max(1, len(vals_med) // 3)
 
-            change_pct = ((last_avg - first_avg) / abs(first_avg)) * 100.0
-            if abs(change_pct) < TREND_MIN_CHANGE_PCT:
+            first_med = float(np.median(vals_med[:k]))
+            last_med = float(np.median(vals_med[-k:]))
+            overall_med = float(np.median(np.abs(vals_med)))
+            if overall_med == 0 or abs(first_med) < (overall_med * TREND_MIN_BASELINE_SHARE):
                 continue
 
-            direction = "naik" if change_pct > 0 else "turun"
-            strength = min(1.0, abs(change_pct) / 50.0)
+            change_med = ((last_med - first_med) / abs(first_med)) * 100.0
+            if abs(change_med) < TREND_MIN_CHANGE_PCT:
+                continue
+
+            first_mean = float(np.mean(vals_mean[:k]))
+            last_mean = float(np.mean(vals_mean[-k:]))
+            change_mean = ((last_mean - first_mean) / abs(first_mean)) * 100.0 if abs(first_mean) > 0 else 0.0
+            # R15 (D32): suppress when mean & median disagree in direction or magnitude (>3x)
+            if abs(change_mean) >= TREND_MIN_CHANGE_PCT:
+                if (change_med * change_mean) < 0:
+                    continue
+                hi_chg = max(abs(change_med), abs(change_mean))
+                lo_chg = max(1.0, min(abs(change_med), abs(change_mean)))
+                if (hi_chg / lo_chg) > TREND_MAX_MEAN_MEDIAN_RATIO:
+                    continue
+
+            direction = "naik" if change_med > 0 else "turun"
+            strength = min(1.0, abs(change_med) / 50.0)
             used = int(len(sub))
             change_text = (
                 "lebih dari 10 kali lipat"
-                if abs(change_pct) > TREND_MAX_DISPLAY_PCT
-                else f"{fmt_id(abs(change_pct))}%"
+                if abs(change_med) > TREND_MAX_DISPLAY_PCT
+                else fmt_pct_id(abs(change_med))
             )
             sparse_note = (
                 f" (berdasarkan {fmt_id(used)} dari {fmt_id(n_rows)} baris terisi)"
@@ -160,26 +180,27 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 else ""
             )
             detail = (
-                f"Rata-rata {ncol} per {freq_id} {direction} {change_text} "
+                f"Median {ncol} per {freq_id} {direction} {change_text} "
                 f"pada {k} {freq_id} terakhir dibanding {k} {freq_id} pertama "
                 f"({labels[0]} hingga {labels[-1]}){sparse_note}."
             )
-            if unit_note:
-                detail = f"{detail} {unit_note}"
+            if short_unit_note:
+                detail = f"{detail} {short_unit_note}"
 
             exp = (
                 Explain()
                 .uses([dt_col, ncol])
                 .step(
-                    f"Agregasi per {freq_id}",
-                    f"Jumlahkan '{ncol}' per {freq_id} pada {fmt_id(used)} baris "
+                    f"Agregasi median per {freq_id}",
+                    f"Hitung median '{ncol}' per {freq_id} pada {fmt_id(used)} baris "
                     f"({fmt_id(filled_periods)} dari {fmt_id(total_periods)} periode terisi; "
                     "periode tanpa data tidak diisi nol).",
                 )
                 .step(
-                    "Bandingkan sepertiga awal dan akhir",
-                    f"Rata-rata {k} {freq_id} terisi pertama ({fmt_id(first_avg)}) vs "
-                    f"{k} {freq_id} terisi terakhir ({fmt_id(last_avg)}): {direction} {change_text}.",
+                    "Bandingkan sepertiga awal dan akhir (median)",
+                    f"Median {k} {freq_id} terisi pertama ({fmt_id(first_med)}) vs "
+                    f"{k} {freq_id} terisi terakhir ({fmt_id(last_med)}): {direction} {change_text} "
+                    f"(pembanding rata-rata: {fmt_id(first_mean)} → {fmt_id(last_mean)}).",
                 )
                 .rows(used)
                 .exclude(f"nilai {dt_col} atau {ncol} kosong", n_rows - used)
@@ -192,25 +213,37 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                     "strength": round(strength, 4),
                     "title": f"Tren {direction} pada {ncol}",
                     "detail": detail,
-                    "unitNote": unit_note,
+                    "unitNote": short_unit_note,
                     "evidence": {
                         "freq": freq,
+                        "stat": "median",
                         "totalPeriods": total_periods,
                         "filledPeriods": filled_periods,
                         "windowSize": k,
-                        "firstAvg": round(first_avg, 4),
-                        "lastAvg": round(last_avg, 4),
-                        "changePct": round(change_pct, 2),
+                        "firstMedian": round(first_med, 4),
+                        "lastMedian": round(last_med, 4),
+                        "firstAvg": round(first_mean, 4),
+                        "lastAvg": round(last_mean, 4),
+                        "changePct": round(change_med, 2),
+                        "meanChangePct": round(change_mean, 2),
                     },
-                    "chartRequest": {"type": "line", "x": dt_col, "y": ncol, "agg": "sum", "freq": freq},
+                    "chartRequest": {
+                        "type": "line",
+                        "x": dt_col,
+                        "y": ncol,
+                        "agg": "median",
+                        "freq": freq,
+                    },
                     "explain": exp.to_dict(),
                 }
             )
 
-    # 2. Top category (R5: denominator = ALL rows in view with valid measure; "(kosong)" explicit)
+    # 2. Top category (R5 + R14: skip unit column & <=2 categories; top-3 clause only if >=4)
     if cat_cols and num_cols_by_count:
         primary_num = num_cols_by_count[0]
         for ccol in cat_cols:
+            if unit_col and ccol == unit_col:
+                continue
             uniq = int(df[ccol].nunique(dropna=True))
             if not (TOP_CAT_MIN_UNIQUE <= uniq <= TOP_CAT_MAX_UNIQUE):
                 continue
@@ -242,18 +275,23 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
 
             used = int(len(sub))
+            top3_clause = (
+                f" (tiga teratas mencapai {fmt_pct_id(top3_share * 100)})"
+                if uniq >= TOP_CAT_TOP3_MIN_UNIQUE
+                else ""
+            )
             empty_clause = (
-                f" Sebanyak {fmt_id(empty_row_share * 100)}% baris ({fmt_id(empty_cat_rows)} baris) "
-                f"tidak punya nilai {ccol} ({fmt_id(empty_cat_share * 100)}% dari total)."
+                f" Sebanyak {fmt_pct_id(empty_row_share * 100)} baris ({fmt_id(empty_cat_rows)} baris) "
+                f"tidak punya nilai {ccol} ({fmt_pct_id(empty_cat_share * 100)} dari total)."
                 if empty_cat_rows > 0
                 else ""
             )
             detail = (
-                f"Kategori '{top1_label}' menyumbang {fmt_id(top1_share * 100)}% dari total {primary_num} "
-                f"(tiga teratas mencapai {fmt_id(top3_share * 100)}%).{empty_clause}"
+                f"Kategori '{top1_label}' menyumbang {fmt_pct_id(top1_share * 100)} "
+                f"dari total {primary_num}{top3_clause}.{empty_clause}"
             )
-            if unit_note:
-                detail = f"{detail} {unit_note}"
+            if short_unit_note:
+                detail = f"{detail} {short_unit_note}"
 
             exp = (
                 Explain()
@@ -267,8 +305,8 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                 .step(
                     "Hitung pangsa terhadap seluruh baris",
                     f"'{top1_label}' = {fmt_id(top1_val)} "
-                    f"({fmt_id(top1_share * 100)}% dari {fmt_id(total)}); "
-                    f"kelompok '(kosong)' = {fmt_id(empty_cat_val)} ({fmt_id(empty_cat_share * 100)}%).",
+                    f"({fmt_id(top1_share * 100, 3)}% dari {fmt_id(total)}); "
+                    f"kelompok '(kosong)' = {fmt_id(empty_cat_val)} ({fmt_id(empty_cat_share * 100, 3)}%).",
                 )
                 .rows(used)
                 .exclude(f"nilai {primary_num} kosong", n_rows - used)
@@ -281,7 +319,7 @@ def insights(df: pd.DataFrame, types: dict[str, Any]) -> list[dict[str, Any]]:
                     "strength": round(top1_share, 4),
                     "title": f"Konsentrasi nilai pada {ccol}",
                     "detail": detail,
-                    "unitNote": unit_note,
+                    "unitNote": short_unit_note,
                     "evidence": {
                         "topCategory": top1_label,
                         "topValue": round(top1_val, 4),

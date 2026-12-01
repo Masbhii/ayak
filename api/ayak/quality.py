@@ -569,36 +569,68 @@ def quality_report(
                                 }
                             )
 
-        # 8. Constant column (1 unique non-null value, >= 2 rows)
+        # 8. Constant column (R19: accurate wording when missing exists + merge with missing card)
         n_non_null = int(t_series.notna().sum())
         if n_non_null >= 2 and int(t_series.nunique(dropna=True)) == 1:
             constant_cols.append(col)
             only_val = str(t_series.dropna().iloc[0])
-            exp = (
-                Explain()
-                .uses([col])
-                .step(
-                    "Hitung nilai unik",
-                    f"Seluruh {fmt_id(n_non_null)} baris terisi di '{col}' bernilai sama ('{only_val}').",
+            has_missing_vals = n_non_null < n_rows
+            existing_missing = next(
+                (iss for iss in issues if iss["code"] == "missing" and iss["column"] == col),
+                None,
+            )
+            if existing_missing is not None:
+                # R19.3: merge related missing + constant into one card for the same column
+                existing_missing["message"] = (
+                    f"{existing_missing['message']} Selain itu, semua baris yang terisi "
+                    f"({fmt_id(n_non_null)} dari {fmt_id(n_rows)}) hanya bernilai '{only_val}'."
                 )
-                .rows(n_non_null)
-                .exclude("nilai kosong", n_rows - n_non_null)
-            )
-            issues.append(
-                {
-                    "id": _stable_id("constant", col),
-                    "code": "constant",
-                    "severity": "info",
-                    "column": col,
-                    "count": n_non_null,
-                    "share": round(n_non_null / n_rows, 4),
-                    "message": f"Kolom '{col}' hanya punya satu nilai ('{only_val}') di seluruh baris.",
-                    "fix": None,
-                    "explain": exp.to_dict(),
-                }
-            )
+                det = dict(existing_missing.get("details") or {})
+                det["mergedCodes"] = ["missing", "constant"]
+                det["constantValue"] = only_val
+                existing_missing["details"] = det
+                existing_missing["explain"]["steps"].append(
+                    {
+                        "label": "Periksa nilai unik baris terisi",
+                        "detail": (
+                            f"Seluruh {fmt_id(n_non_null)} baris terisi di '{col}' "
+                            f"bernilai sama ('{only_val}')."
+                        ),
+                    }
+                )
+            else:
+                const_msg = (
+                    f"Kolom '{col}' hanya punya satu nilai ('{only_val}') di semua baris yang "
+                    f"terisi ({fmt_id(n_non_null)} dari {fmt_id(n_rows)})."
+                    if has_missing_vals
+                    else f"Kolom '{col}' hanya punya satu nilai ('{only_val}') di seluruh baris."
+                )
+                exp = (
+                    Explain()
+                    .uses([col])
+                    .step(
+                        "Hitung nilai unik",
+                        f"Seluruh {fmt_id(n_non_null)} baris terisi di '{col}' bernilai sama ('{only_val}').",
+                    )
+                    .rows(n_non_null)
+                    .exclude("nilai kosong", n_rows - n_non_null)
+                )
+                issues.append(
+                    {
+                        "id": _stable_id("constant", col),
+                        "code": "constant",
+                        "severity": "info",
+                        "column": col,
+                        "count": 1,
+                        "share": round(1 / n_cols, 4),
+                        "unit": "kolom",
+                        "message": const_msg,
+                        "fix": None,
+                        "explain": exp.to_dict(),
+                    }
+                )
 
-        # 9. ID-like column (R12: share computed against filled rows in current view)
+        # 9. ID-like column (R12: share vs filled rows; R18: duplicate_ids info issue)
         col_issue_codes = {i["code"] for i in issues if i["column"] == col}
         is_id_col = not (col_issue_codes & {"mixed_date_formats", "mixed_number_formats"}) and _is_id_like(
             dedup_non_empty[col], col_type, col_name=col
@@ -637,8 +669,44 @@ def quality_report(
                     "explain": exp.to_dict(),
                 }
             )
+            # R18: report duplicate IDs without exposing ID values in message/logs (D24)
+            vc_id = t_series.dropna().value_counts()
+            dup_ids = vc_id[vc_id > 1]
+            if len(dup_ids) > 0:
+                n_dup_ids = int(len(dup_ids))
+                n_dup_rows = int(dup_ids.sum())
+                sample_dup = ", ".join(f"{k} ({fmt_id(int(v))} baris)" for k, v in list(dup_ids.items())[:3])
+                exp_dup = (
+                    Explain()
+                    .uses([col])
+                    .step(
+                        "Hitung frekuensi tiap ID",
+                        f"Ditemukan {fmt_id(n_dup_ids)} nilai ID yang muncul lebih dari sekali "
+                        f"({fmt_id(n_dup_rows)} baris terlibat; contoh: {sample_dup}).",
+                    )
+                    .rows(denom)
+                    .exclude("nilai kosong", n_rows - denom)
+                )
+                issues.append(
+                    {
+                        "id": _stable_id("duplicate_ids", col),
+                        "code": "duplicate_ids",
+                        "severity": "info",
+                        "column": col,
+                        "count": n_dup_rows,
+                        "share": round(n_dup_rows / denom, 4) if denom > 0 else 0.0,
+                        "unit": "baris",
+                        "message": (
+                            f"{fmt_id(n_dup_ids)} ID pada kolom '{col}' muncul lebih dari sekali "
+                            f"({fmt_id(n_dup_rows)} baris terlibat)."
+                        ),
+                        "fix": None,
+                        "details": {"duplicateIdCount": n_dup_ids, "involvedRows": n_dup_rows},
+                        "explain": exp_dup.to_dict(),
+                    }
+                )
 
-        # 10. High dispersion (R6.2: max / median > 1000 on measure numeric columns)
+        # 10. High dispersion (R6.2 + R19.2: column-level issue, unit='kolom')
         if col_type == "numeric" and not is_id_col and col not in constant_cols:
             num_s = t_series.dropna()
             n_num = int(len(num_s))
@@ -664,8 +732,9 @@ def quality_report(
                             "code": "high_dispersion",
                             "severity": "info",
                             "column": col,
-                            "count": n_num,
-                            "share": round(n_num / n_rows, 4),
+                            "count": 1,
+                            "share": round(1 / n_cols, 4),
+                            "unit": "kolom",
                             "message": (
                                 f"Kolom '{col}' memiliki sebaran sangat lebar "
                                 f"(maks {fmt_id(max_val)} vs median {fmt_id(med_val)}); "
@@ -716,8 +785,9 @@ def quality_report(
                             "code": "duplicate_column",
                             "severity": "info",
                             "column": c2,
-                            "count": n_pair,
-                            "share": round(n_pair / n_rows, 4),
+                            "count": 1,
+                            "share": round(1 / n_cols, 4),
+                            "unit": "kolom",
                             "message": (
                                 f"Kolom '{c2}' identik dengan '{c1}' pada seluruh "
                                 f"{fmt_id(n_pair)} baris terisi."
@@ -752,8 +822,9 @@ def quality_report(
                                 "code": "derived_column",
                                 "severity": "info",
                                 "column": c2,
-                                "count": n_pair,
-                                "share": round(n_pair / n_rows, 4),
+                                "count": 1,
+                                "share": round(1 / n_cols, 4),
+                                "unit": "kolom",
                                 "message": (
                                     f"Kolom '{c2}' tampak turunan dari '{c1}' "
                                     f"(selalu ≈ {fmt_id(mean_ratio, 2)} × {c1}, {fmt_id(n_pair)} baris)."
@@ -768,6 +839,46 @@ def quality_report(
                                 "explain": exp.to_dict(),
                             }
                         )
+
+    # R16: optional combine_date_time when there is exactly 1 datetime and 1 time column
+    dt_cols_list = [c for c in typed.columns if types.get(c) == "datetime" and c not in empty_cols]
+    time_cols_list = [c for c in typed.columns if types.get(c) == "time" and c not in empty_cols]
+    if len(dt_cols_list) == 1 and len(time_cols_list) == 1:
+        dt_c, tm_c = dt_cols_list[0], time_cols_list[0]
+        target_c = f"{dt_c}_waktu"
+        if target_c not in typed.columns:
+            fix = {
+                "fix": "combine_date_time",
+                "params": {"dateColumn": dt_c, "timeColumn": tm_c, "targetColumn": target_c},
+            }
+            exp_dt = (
+                Explain()
+                .uses([dt_c, tm_c])
+                .step(
+                    "Deteksi kolom tanggal dan jam terpisah",
+                    f"Terdapat tepat satu kolom tanggal ('{dt_c}') dan satu kolom jam ('{tm_c}'); "
+                    f"opsional dapat digabung menjadi '{target_c}'.",
+                )
+                .rows(n_rows)
+            )
+            issues.append(
+                {
+                    "id": _stable_id("separate_date_time", tm_c, fix["params"]),
+                    "code": "separate_date_time",
+                    "severity": "info",
+                    "column": tm_c,
+                    "count": 2,
+                    "share": round(2 / n_cols, 4),
+                    "unit": "kolom",
+                    "message": (
+                        f"Kolom tanggal '{dt_c}' dan jam '{tm_c}' terpisah; "
+                        "Anda bisa menggabungkannya menjadi satu kolom datetime (opsional)."
+                    ),
+                    "fix": fix,
+                    "details": {"dateColumn": dt_c, "timeColumn": tm_c, "targetColumn": target_c},
+                    "explain": exp_dt.to_dict(),
+                }
+            )
 
     for iss in issues:
         iss.setdefault("unit", "baris")

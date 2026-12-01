@@ -16,7 +16,7 @@ import pandas as pd
 
 from .errors import AppError
 
-ColType = Literal["numeric", "datetime", "categorical", "text"]
+ColType = Literal["numeric", "datetime", "time", "categorical", "text"]
 
 MAX_BYTES = 10 * 1024 * 1024
 MAX_ROWS = 100_000
@@ -254,10 +254,13 @@ def normalize_columns(cols: Any) -> tuple[list[str], dict[str, str]]:
 # ---------- numbers ----------
 _CURRENCY = re.compile(r"^(?:rp\.?|idr|usd|eur|us\$|[$€£¥])\s*|\s*%$", re.I)
 _SHAPE = re.compile(r"[+-]?[\d.,]*\d[\d.,]*")
+_SCI_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)[eE][+-]?\d+$")
 
 
 def _clean_number_text(v: str) -> str | None:
     s = _CURRENCY.sub("", v.strip()).replace("\u00a0", "")
+    if _SCI_RE.fullmatch(s):
+        return s
     return s if _SHAPE.fullmatch(s) else None
 
 
@@ -266,6 +269,8 @@ def infer_decimal(values: list[str], default: str) -> tuple[str, bool]:
     votes = {".": 0, ",": 0}
     ambiguous = False
     for v in values:
+        if _SCI_RE.fullmatch(v):
+            continue
         body = v.lstrip("+-")
         has_c, has_d = "," in body, "." in body
         if has_c and has_d:
@@ -288,6 +293,9 @@ def parse_number(text: str, decimal: str) -> float | None:
     s = _clean_number_text(text)
     if s is None:
         return None
+    if _SCI_RE.fullmatch(s):
+        val = float(s)
+        return val if val == val and val not in (float("inf"), float("-inf")) else None
     sign = -1.0 if s.startswith("-") else 1.0
     body = s.lstrip("+-")
     thousands = "." if decimal == "," else ","
@@ -421,6 +429,33 @@ def try_datetime(s: pd.Series, day_first: bool | None = None) -> tuple[pd.Series
     }
 
 
+# ---------- times (R16) ----------
+_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(?:\.\d+)?)?$")
+
+
+def try_time(s: pd.Series) -> tuple[pd.Series, dict[str, Any]] | None:
+    """Detect HH:MM or HH:MM:SS time-of-day columns (>=95% of non-missing match)."""
+    vals = s.dropna().astype(str).str.strip()
+    n = len(vals)
+    if n == 0:
+        return None
+    matches = vals.str.match(_TIME_RE)
+    matched = int(matches.sum())
+    if matched / n < TYPE_THRESHOLD:
+        return None
+
+    def _norm_time(v: str) -> Any:
+        m = _TIME_RE.match(v)
+        if not m:
+            return pd.NA
+        hh, mm, ss = int(m.group(1)), int(m.group(2)), m.group(3)
+        return f"{hh:02d}:{mm:02d}:{int(ss):02d}" if ss is not None else f"{hh:02d}:{mm:02d}"
+
+    out = pd.Series(pd.NA, index=s.index, dtype="string")
+    out.loc[vals.index] = [_norm_time(v) for v in vals.tolist()]
+    return out, {"coerced": n - matched}
+
+
 # ---------- type inference ----------
 def _text_or_categorical(s: pd.Series) -> ColType:
     n, nn = s.nunique(), int(s.notna().sum())
@@ -475,6 +510,18 @@ def convert_column(
                     }
                 )
             return ser, "datetime", warns
+    elif to == "time":
+        r = try_time(s)
+        if r:
+            ser, info = r
+            if info["coerced"]:
+                warns.append(
+                    {
+                        "code": "VALUES_COERCED",
+                        "message": f"{info['coerced']} nilai bukan waktu dikosongkan.",
+                    }
+                )
+            return ser, "time", warns
     else:
         return s.astype("string"), to, warns
     warns.append(
@@ -508,7 +555,7 @@ def infer_types(
             ser, t, w = convert_column(s, overrides[c], default_decimal, day_first)
         else:
             ser, t, w = s.astype("string"), _text_or_categorical(s), []
-            for cand in ("numeric", "datetime"):
+            for cand in ("numeric", "datetime", "time"):
                 cand_ser, cand_t, cand_w = convert_column(s, cand, default_decimal, day_first)
                 if cand_t == cand:
                     ser, t, w = cand_ser, cand_t, cand_w

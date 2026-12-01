@@ -44,7 +44,7 @@ def _name_has_token(col_name: str, tokens: tuple[str, ...]) -> bool:
 
 def is_id_like_series(series: pd.Series, col_type: str, col_name: str = "") -> bool:
     """Detect ID columns (text or integer IDs) without false-flagging continuous or random metrics."""
-    if col_type == "datetime":
+    if col_type in ("datetime", "time"):
         return False
     s = series.dropna()
     n = len(s)
@@ -122,12 +122,20 @@ def detect_unit_column(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, Any
         if is_iso or name_match:
             counts = {str(k): int(v) for k, v in vc.items()}
             parts = ", ".join(f"{k} {fmt_id(v)}" for k, v in counts.items())
+            unit_names = list(counts.keys())
+            short_units = (
+                f"{unit_names[0]} dan {unit_names[1]}"
+                if len(unit_names) == 2
+                else f"{', '.join(unit_names[:-1])}, dan {unit_names[-1]}"
+            )
             return {
                 "column": c,
                 "counts": counts,
                 "note": (
-                    f"Kolom ini mencampur beberapa satuan ({parts}); angka gabungan mungkin tidak bermakna."
+                    f"Data ini mencampur beberapa satuan pada kolom '{c}' ({parts}); "
+                    "angka gabungan lintas satuan mungkin tidak bermakna."
                 ),
+                "shortNote": f"Menggabungkan {short_units}.",
             }
     return None
 
@@ -140,6 +148,7 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, Any]:
     numeric: list[dict[str, Any]] = []
     categorical: list[dict[str, Any]] = []
     dates: list[dict[str, Any]] = []
+    times: list[dict[str, Any]] = []
     roles = column_roles(df, types)
     unit_info = detect_unit_column(df, types)
     for c, t in types.items():
@@ -215,6 +224,40 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, Any]:
                     "explain": exp.to_dict(),
                 }
             )
+        elif t == "time":
+            non_null = s.dropna().astype(str).str.strip()
+            min_t = None if non_null.empty else str(non_null.min())
+            max_t = None if non_null.empty else str(non_null.max())
+            hours = non_null.str.slice(0, 2)
+            h_vc = hours.value_counts()
+            top_hour = None if h_vc.empty else f"{h_vc.index[0]}:00"
+            top_hour_cnt = 0 if h_vc.empty else int(h_vc.iloc[0])
+            exp = (
+                Explain()
+                .uses([c])
+                .step(
+                    "Saring waktu terisi",
+                    f"Menggunakan {fmt_id(valid_n)} baris terisi pada '{c}'; "
+                    f"{fmt_id(miss_n)} baris kosong dikecualikan.",
+                )
+                .step(
+                    "Tentukan rentang dan jam tersering",
+                    f"Paling awal {min_t or '—'}, paling akhir {max_t or '—'}; "
+                    f"jam tersering {top_hour or '—'} ({fmt_id(top_hour_cnt)} baris).",
+                )
+                .rows(valid_n)
+                .exclude(f"nilai {c} kosong", miss_n)
+            )
+            times.append(
+                {
+                    **base,
+                    "min": min_t,
+                    "max": max_t,
+                    "topHour": top_hour,
+                    "topHourCount": top_hour_cnt,
+                    "explain": exp.to_dict(),
+                }
+            )
         else:
             vc = s.value_counts()
             uniq_n = int(s.nunique())
@@ -243,7 +286,9 @@ def summarize(df: pd.DataFrame, types: dict[str, Any]) -> dict[str, Any]:
         "numeric": numeric,
         "categorical": categorical,
         "datetime": dates,
+        "time": times,
         "unitNote": unit_info["note"] if unit_info else None,
+        "shortUnitNote": unit_info["shortNote"] if unit_info else None,
     }
 
 

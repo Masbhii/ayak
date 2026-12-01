@@ -11,14 +11,40 @@ from typing import Any
 
 
 def fmt_id(value: int | float, decimals: int = 1) -> str:
-    """Format a number using Indonesian locale separators ('.' thousands, ',' decimal)."""
+    """Format a number using Indonesian locale separators ('.' thousands, ',' decimal).
+
+    R17: non-zero values with |x| < 0.01 render with up to 4 significant digits (no scientific notation).
+    """
     if isinstance(value, bool) or isinstance(value, int):
         return f"{int(value):,}".replace(",", ".")
-    rounded = round(float(value), decimals)
+    fval = float(value)
+    if fval != 0.0 and abs(fval) < 0.01:
+        # Format with 4 significant digits without scientific notation
+        sig = f"{fval:.4g}"
+        if "e" in sig or "E" in sig:
+            sign = "-" if fval < 0 else ""
+            # Compute exact decimal places needed for 4 significant digits
+            import math
+
+            exp = math.floor(math.log10(abs(fval)))
+            places = max(0, 3 - exp)
+            text = f"{abs(fval):.{places}f}".rstrip("0").rstrip(".")
+            return f"{sign}{text}".replace(".", ",")
+        return sig.replace(".", ",")
+    rounded = round(fval, decimals)
     if rounded.is_integer():
         return f"{int(rounded):,}".replace(",", ".")
     text = f"{rounded:,.{decimals}f}"
     return text.replace(",", "_").replace(".", ",").replace("_", ".")
+
+
+def fmt_pct_id(pct: float) -> str:
+    """Format a percentage with boundary honesty (R14: never round 99.997% to 100% or 0.003% to 0%)."""
+    if 99.95 <= pct < 100.0:
+        return "lebih dari 99,9%"
+    if 0.0 < pct < 0.05:
+        return "kurang dari 0,1%"
+    return f"{fmt_id(pct, 1)}%"
 
 
 class Explain:

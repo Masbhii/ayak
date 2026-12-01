@@ -34,6 +34,7 @@ KNOWN_FIXES = {
     "fill_missing",
     "unify_date_format",
     "unify_number_format",
+    "combine_date_time",
 }
 
 _DAY_FIRST_FMTS = (
@@ -482,6 +483,34 @@ def apply_step(
             f"{fmt_id(changed_cells)} nilai angka di '{col}' diseragamkan."
             if changed_cells > 0
             else "Tidak ada yang berubah."
+        )
+
+    elif fix == "combine_date_time":
+        dt_col = _require_col(t_out, p.get("dateColumn"))
+        tm_col = _require_col(t_out, p.get("timeColumn"))
+        target_col = str(p.get("targetColumn") or f"{dt_col}_waktu")
+        if target_col in t_out.columns:
+            raise AppError("FIX_NOT_APPLICABLE", f"Kolom '{target_col}' sudah ada.", 422)
+        dt_part = pd.to_datetime(t_out[dt_col], errors="coerce").dt.strftime("%Y-%m-%d")
+        tm_part = t_out[tm_col].astype("string").str.strip()
+        combined_str = pd.Series(pd.NA, index=t_out.index, dtype="string")
+        both_ok = dt_part.notna() & tm_part.notna() & (tm_part != "")
+        combined_str.loc[both_ok] = dt_part.loc[both_ok] + " " + tm_part.loc[both_ok]
+        combined_dt = pd.to_datetime(combined_str, errors="coerce")
+        valid_count = int(combined_dt.notna().sum())
+        t_out[target_col] = combined_dt
+        r_out[target_col] = combined_dt.dt.strftime("%Y-%m-%d %H:%M:%S").astype("string")
+        types_out[target_col] = "datetime"
+        changed_cells = valid_count
+        exp.uses([dt_col, tm_col]).step(
+            "Gabungkan tanggal dan jam",
+            f"Membuat kolom datetime baru '{target_col}' dari '{dt_col}' + '{tm_col}' "
+            f"({fmt_id(valid_count)} baris berhasil digabungkan).",
+        ).rows(valid_count).exclude("tanggal atau jam kosong", rows_before - valid_count)
+        msg = (
+            f"Kolom '{target_col}' dibuat dari '{dt_col}' dan '{tm_col}' ({fmt_id(valid_count)} baris)."
+            if valid_count > 0
+            else "Tidak ada baris yang dapat digabungkan."
         )
 
     impact = {
