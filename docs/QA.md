@@ -177,3 +177,21 @@ Automated regression & boundary suite [test_u12_dummy_fixes.py](file:///c:/Users
 | Gate 2 E2E (`unify_date_format`) | Unifying mixed `tanggal` promotes column to `datetime` and unlocks `trend` insight + `line` time-series chart | PASS |
 
 - **Updated automated test counts:** **89 pytest** (API) · **25 Vitest** (Web, 14 files) · **1 Playwright E2E**.
+
+---
+
+## Update 1.3 — Uji Perbaikan Dummy Transaksi (R14–R19)
+
+Automated regression & parity suite [test_u13_transaksi_fixes.py](file:///c:/Users/Dell%20E7280/ayak/api/tests/test_u13_transaksi_fixes.py) + Web unit test [format.test.ts](file:///c:/Users/Dell%20E7280/ayak/web/src/lib/format.test.ts) verify all six Update 1.3 requirements and Gate 2 parity:
+
+| Rule | Verification | Status |
+|---|---|---|
+| R14 (Unit banner, `top_category`, `%` bounds) | No `top_category` on `currency` or `<=2` categories; `"tiga teratas"` only for `>=4` categories; single top banner + short card note (`"Menggabungkan IDR dan USD."`); `99,997%` -> `"lebih dari 99,9%"`, `0,0027%` -> `"kurang dari 0,1%"` | PASS |
+| R15 (Median trend, D32) | Clean linear slope emits median trend accurately; flat series with 3 large spikes is suppressed; `quantity` spike does not emit `-99,9%` | PASS |
+| R16 (`time` type & `combine_date_time`) | `order_time` inferred as `time` (no ID chip / no `id_like`); `summarize.time` reports earliest/latest/peak hour; opt-in `combine_date_time` verified with dryRun (no state change), apply (`datetime` col created), and undo | PASS |
+| R17 (Scientific notation & small nums) | `4.096e-05`, `1e5`, `1E+3`, `-2.5e3` parse cleanly with 0 coerced warnings; `"abc"` still fails; `4.096e-05` formats as `"0,00004096"` in API & Web | PASS |
+| R18 (`duplicate_ids`) | `order_number` with repeated ID emits `duplicate_ids` info issue without leaking ID values in messages/logs; unique ID column emits 0 issues | PASS |
+| R19 (Units & merged cards) | `high_dispersion` uses `unit: "kolom"`, `count: 1`; `order_type` (`missing` + `constant`) merges into 1 card with `"di semua baris yang terisi"` | PASS |
+| Gate 2 Parity | Padded-footer vs ragged-footer transaction CSV produce byte-identical `meta`, `quality`, and `insights` JSON | PASS |
+
+- **Updated automated test counts:** **95 pytest** (API) · **26 Vitest** (Web, 14 files) · **1 Playwright E2E**.
