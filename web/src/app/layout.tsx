@@ -24,9 +24,9 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Ayak — Saring data mentah, lihat bentuknya",
+  title: "Ayak — Sift raw CSVs, see the real shape.",
   description:
-    "Eksplorasi berkas CSV: periksa tipe kolom, bersihkan secara sadar, ringkas, dan visualisasikan.",
+    "Inspect messy CSV files, preview every cleaning step, and trace every calculation — in memory, without accounts.",
 };
 
 const themeScript = `try{var t=localStorage.getItem("ayak-theme");if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);}}catch(e){}`;

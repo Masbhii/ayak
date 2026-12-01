@@ -4,6 +4,14 @@ test("sample dataset flows through cleaning, summary, and all three charts", asy
   page,
 }) => {
   await page.goto("/");
+  await expect(
+    page.getByRole("heading", { name: /Sift raw CSVs/i }),
+  ).toBeVisible();
+  await page
+    .getByRole("link", { name: /Open Ayak free/i })
+    .first()
+    .click();
+  await expect(page).toHaveURL(/\/app/);
 
   // Step 1 -> Step 2: load bundled sample
   await page.getByRole("button", { name: /Pakai data contoh/i }).click();
