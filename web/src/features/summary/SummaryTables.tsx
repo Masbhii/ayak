@@ -168,6 +168,14 @@ export function SummaryTables({
 
       {summary ? (
         <div className="space-y-6">
+          {/* R14: Single mixed-unit banner at top of Ringkasan */}
+          {summary.unitNote ? (
+            <div className="rounded-[4px] border border-rule bg-paper px-4 py-2.5 text-xs text-ink">
+              <strong className="font-medium">Catatan satuan: </strong>
+              {summary.unitNote}
+            </div>
+          ) : null}
+
           {/* Temuan otomatis (rule-based, max 8) */}
           <section
             aria-labelledby="heading-temuan-otomatis"
@@ -217,11 +225,6 @@ export function SummaryTables({
               <h3 className="text-xs font-medium uppercase tracking-wide text-ink-2">
                 Kolom angka ({formatInt(summary.numeric.length)})
               </h3>
-              {summary.unitNote ? (
-                <p className="rounded-[4px] border border-rule bg-paper px-3 py-2 text-xs text-ink-2">
-                  {summary.unitNote}
-                </p>
-              ) : null}
               <div className="overflow-x-auto rounded-[4px] border border-rule bg-surface">
                 <table className="w-full border-collapse text-xs">
                   <thead>
@@ -513,6 +516,68 @@ export function SummaryTables({
               <ExplainDisclosure
                 explain={summary.datetime[0]?.explain}
                 label={`Cara menghitung (${summary.datetime[0]?.column})`}
+              />
+            </div>
+          ) : null}
+
+          {/* Time (R16) */}
+          {summary.time && summary.time.length > 0 ? (
+            <div className="space-y-2">
+              <h3 className="text-xs font-medium uppercase tracking-wide text-ink-2">
+                Kolom jam ({formatInt(summary.time.length)})
+              </h3>
+              <div className="overflow-x-auto rounded-[4px] border border-rule bg-surface">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-rule text-left uppercase tracking-wide text-ink-2">
+                      <th className="px-3 py-2.5 font-medium">Kolom</th>
+                      <th className="px-3 py-2.5 text-right font-medium">
+                        Terisi
+                      </th>
+                      <th className="px-3 py-2.5 text-right font-medium">
+                        Kosong
+                      </th>
+                      <th className="px-3 py-2.5 font-medium">Paling awal</th>
+                      <th className="px-3 py-2.5 font-medium">Paling akhir</th>
+                      <th className="px-3 py-2.5 font-medium">Jam tersering</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.time.map((r) => (
+                      <tr
+                        key={r.column}
+                        className="border-b border-rule last:border-b-0"
+                      >
+                        <td className="num px-3 py-2 font-medium text-ink">
+                          {r.column}
+                        </td>
+                        <td className="num px-3 py-2 text-right text-ink">
+                          {formatInt(r.count)}
+                        </td>
+                        <td
+                          className={`num px-3 py-2 text-right ${r.missing > 0 ? "font-medium text-warn" : "text-ink-2"}`}
+                        >
+                          {formatInt(r.missing)}
+                        </td>
+                        <td className="num px-3 py-2 text-ink">
+                          {r.min ?? "—"}
+                        </td>
+                        <td className="num px-3 py-2 text-ink">
+                          {r.max ?? "—"}
+                        </td>
+                        <td className="num px-3 py-2 text-ink">
+                          {r.topHour
+                            ? `${r.topHour} (${formatInt(r.topHourCount ?? 0)})`
+                            : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <ExplainDisclosure
+                explain={summary.time[0]?.explain}
+                label={`Cara menghitung (${summary.time[0]?.column})`}
               />
             </div>
           ) : null}

@@ -53,6 +53,7 @@ const FIX_LABELS: Record<string, string> = {
   fill_missing: "Isi nilai kosong",
   unify_date_format: "Seragamkan format tanggal",
   unify_number_format: "Seragamkan format angka",
+  combine_date_time: "Gabungkan tanggal & jam",
 };
 
 interface CleaningPanelProps {
@@ -322,8 +323,11 @@ export function CleaningPanel({
                             </code>
                           ) : null}
                           <span className="num text-[11px] text-ink-2">
-                            {formatInt(issue.count)} {issue.unit ?? "baris"} (
-                            {formatPercent(issue.share * 100)})
+                            {formatInt(issue.count)} {issue.unit ?? "baris"}
+                            {issue.unit === "kolom" &&
+                            issue.code !== "empty_columns"
+                              ? ""
+                              : ` (${formatPercent(issue.share * 100)})`}
                           </span>
                         </div>
                         <p className="break-words text-sm text-ink">

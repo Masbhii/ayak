@@ -17,6 +17,7 @@ import { useStaggerIn } from "@/lib/motion";
 const TYPE_OPTIONS: { value: ColType; label: string }[] = [
   { value: "numeric", label: "Angka (numeric)" },
   { value: "datetime", label: "Tanggal (datetime)" },
+  { value: "time", label: "Jam (time)" },
   { value: "categorical", label: "Kategori (categorical)" },
   { value: "text", label: "Teks (text)" },
 ];

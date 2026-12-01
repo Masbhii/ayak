@@ -3,7 +3,7 @@ import type { Agg, ChartSpec, ExplainPayload, Freq } from "@/lib/figure";
 
 export type { ExplainPayload };
 
-export type ColType = "numeric" | "datetime" | "categorical" | "text";
+export type ColType = "numeric" | "datetime" | "time" | "categorical" | "text";
 export type ColRole = "measure" | "dimension" | "id" | "constant" | "empty";
 export type MissingStrategy = "leave" | "drop_rows" | "fill_mean";
 
@@ -95,11 +95,24 @@ export type DatetimeSummary = {
   explain?: ExplainPayload;
 };
 
+export type TimeSummary = {
+  column: string;
+  count: number;
+  missing: number;
+  min: string | null;
+  max: string | null;
+  topHour?: string | null;
+  topHourCount?: number;
+  explain?: ExplainPayload;
+};
+
 export type SummaryResponse = {
   numeric: NumericSummary[];
   categorical: CategoricalSummary[];
   datetime: DatetimeSummary[];
+  time?: TimeSummary[];
   unitNote?: string | null;
+  shortUnitNote?: string | null;
 };
 
 export type ColumnValuesResponse =
