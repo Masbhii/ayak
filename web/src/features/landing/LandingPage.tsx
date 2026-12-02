@@ -1,7 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { AyakLogo } from "@/components/ayak/AyakLogo";
 import { ThemeToggle } from "@/components/ayak/ThemeToggle";
 
@@ -12,6 +18,8 @@ const PREVIEW_TABS: { id: PreviewTab; label: string }[] = [
   { id: "clean", label: "Guided cleaning" },
   { id: "summary", label: "Summary & trace" },
 ];
+
+const AUTO_CYCLE_MS = 4500;
 
 const WORKFLOW_PILLARS = [
   {
@@ -56,6 +64,66 @@ const GUARDRAILS = [
 
 export function LandingPage() {
   const [activeTab, setActiveTab] = useState<PreviewTab>("inspect");
+  const [isPaused, setIsPaused] = useState(false);
+  const [manualLock, setManualLock] = useState(false);
+  const [reducedMotion, setReducedMotion] = useState(false);
+
+  const tabRefs = useRef<Record<PreviewTab, HTMLButtonElement | null>>({
+    inspect: null,
+    clean: null,
+    summary: null,
+  });
+  const [pillStyle, setPillStyle] = useState<{
+    left: number;
+    width: number;
+    ready: boolean;
+  }>({ left: 0, width: 0, ready: false });
+
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    setReducedMotion(mq.matches);
+    const onChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, []);
+
+  const syncPill = useCallback(() => {
+    const btn = tabRefs.current[activeTab];
+    if (!btn) return;
+    setPillStyle({
+      left: btn.offsetLeft,
+      width: btn.offsetWidth,
+      ready: true,
+    });
+  }, [activeTab]);
+
+  useLayoutEffect(() => {
+    syncPill();
+  }, [syncPill]);
+
+  useEffect(() => {
+    window.addEventListener("resize", syncPill);
+    return () => window.removeEventListener("resize", syncPill);
+  }, [syncPill]);
+
+  const isAutoPlaying = !isPaused && !manualLock && !reducedMotion;
+
+  useEffect(() => {
+    if (!isAutoPlaying) return;
+    const timer = window.setInterval(() => {
+      setActiveTab((prev) => {
+        const idx = PREVIEW_TABS.findIndex((t) => t.id === prev);
+        return PREVIEW_TABS[(idx + 1) % PREVIEW_TABS.length].id;
+      });
+    }, AUTO_CYCLE_MS);
+    return () => window.clearInterval(timer);
+  }, [isAutoPlaying]);
+
+  const handleManualSelect = (tab: PreviewTab) => {
+    setManualLock(true);
+    setActiveTab(tab);
+  };
 
   return (
     <div className="min-h-screen bg-paper text-ink">
@@ -136,6 +204,10 @@ export function LandingPage() {
         {/* Product Window Preview (Notion-style framed application preview) */}
         <section
           aria-label="Interactive product preview"
+          onMouseEnter={() => setIsPaused(true)}
+          onMouseLeave={() => setIsPaused(false)}
+          onFocusCapture={() => setIsPaused(true)}
+          onBlurCapture={() => setIsPaused(false)}
           className="mx-auto max-w-[1080px] px-4 pb-20 sm:px-6 sm:pb-28"
         >
           <div className="rounded-[18px] border border-rule bg-gradient-to-b from-surface via-paper to-surface p-3 shadow-sm sm:p-6">
@@ -154,25 +226,53 @@ export function LandingPage() {
                 <div
                   role="tablist"
                   aria-label="Preview views"
-                  className="inline-flex rounded-full border border-rule bg-surface p-0.5 text-xs"
+                  className="relative inline-flex rounded-full border border-rule bg-surface p-0.5 text-xs"
                 >
-                  {PREVIEW_TABS.map((tab) => (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      role="tab"
-                      aria-selected={activeTab === tab.id}
-                      onClick={() => setActiveTab(tab.id)}
-                      className={`rounded-full px-3 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
-                        activeTab === tab.id
-                          ? "bg-ink text-paper"
-                          : "text-ink-2 hover:text-ink"
-                      }`}
-                    >
-                      {tab.label}
-                    </button>
-                  ))}
+                  {pillStyle.ready ? (
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        transform: `translateX(${pillStyle.left - 2}px)`,
+                        width: pillStyle.width,
+                      }}
+                      className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-full bg-ink transition-[transform,width] duration-300 ease-out motion-reduce:transition-none"
+                    />
+                  ) : null}
+                  {PREVIEW_TABS.map((tab) => {
+                    const isActive = activeTab === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        ref={(el) => {
+                          tabRefs.current[tab.id] = el;
+                        }}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => handleManualSelect(tab.id)}
+                        className={`relative z-10 rounded-full px-3 py-1 font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          isActive
+                            ? pillStyle.ready
+                              ? "text-paper"
+                              : "bg-ink text-paper"
+                            : "text-ink-2 hover:text-ink"
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    );
+                  })}
                 </div>
+              </div>
+
+              {/* Hairline auto-cycle progress bar */}
+              <div className="h-[2px] w-full bg-rule/30">
+                {isAutoPlaying ? (
+                  <div
+                    key={activeTab}
+                    className="animate-progress-sweep h-full w-full bg-accent/70"
+                  />
+                ) : null}
               </div>
 
               {/* Window body */}
@@ -186,25 +286,51 @@ export function LandingPage() {
                     </span>
                   </div>
                   <ol className="space-y-1 text-xs">
-                    {[
-                      ["1", "File", false],
-                      ["2", "Inspect", activeTab === "inspect"],
-                      ["3", "Clean", activeTab === "clean"],
-                      ["4", "Summary", activeTab === "summary"],
-                      ["5", "Charts", false],
-                    ].map(([num, label, isActive]) => (
-                      <li
-                        key={String(num)}
-                        className={`flex items-center gap-2 rounded-[4px] px-2.5 py-1.5 ${
-                          isActive
-                            ? "bg-surface font-medium text-ink shadow-[inset_0_0_0_1px_var(--rule)]"
-                            : "text-ink-2"
-                        }`}
-                      >
-                        <span className="num text-[11px]">{num}</span>
-                        <span>{label}</span>
-                      </li>
-                    ))}
+                    {(
+                      [
+                        { num: "1", label: "File", tab: null },
+                        { num: "2", label: "Inspect", tab: "inspect" },
+                        { num: "3", label: "Clean", tab: "clean" },
+                        { num: "4", label: "Summary", tab: "summary" },
+                        { num: "5", label: "Charts", tab: null },
+                      ] as {
+                        num: string;
+                        label: string;
+                        tab: PreviewTab | null;
+                      }[]
+                    ).map((item) => {
+                      const isActive = item.tab === activeTab;
+                      const cls = `flex w-full items-center gap-2 rounded-[4px] px-2.5 py-1.5 text-left transition-all duration-200 ${
+                        isActive
+                          ? "bg-surface font-medium text-ink shadow-[inset_0_0_0_1px_var(--rule)]"
+                          : "text-ink-2"
+                      }`;
+                      return (
+                        <li key={item.num}>
+                          {item.tab ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleManualSelect(item.tab as PreviewTab)
+                              }
+                              className={`${cls} hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
+                            >
+                              <span className="num text-[11px]">
+                                {item.num}
+                              </span>
+                              <span>{item.label}</span>
+                            </button>
+                          ) : (
+                            <div className={cls}>
+                              <span className="num text-[11px]">
+                                {item.num}
+                              </span>
+                              <span>{item.label}</span>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
                   </ol>
                   <div className="mt-6 rounded-[4px] border border-rule bg-surface p-2.5 text-[11px] text-ink-2">
                     <div className="font-medium text-ink">Session status</div>
@@ -212,8 +338,11 @@ export function LandingPage() {
                   </div>
                 </aside>
 
-                {/* Tab content */}
-                <div className="p-5 sm:p-6">
+                {/* Tab content with smooth fade + micro-slide */}
+                <div
+                  key={activeTab}
+                  className="animate-preview-enter p-5 sm:p-6"
+                >
                   {activeTab === "inspect" ? (
                     <div className="space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule pb-3">
