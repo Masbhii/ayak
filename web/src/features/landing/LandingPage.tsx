@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { AyakLogo } from "@/components/ayak/AyakLogo";
+import { Reveal } from "@/components/ayak/Reveal";
 import { ThemeToggle } from "@/components/ayak/ThemeToggle";
 
 type PreviewTab = "inspect" | "clean" | "summary";
@@ -65,7 +66,7 @@ const GUARDRAILS = [
 export function LandingPage() {
   const [activeTab, setActiveTab] = useState<PreviewTab>("inspect");
   const [isPaused, setIsPaused] = useState(false);
-  const [manualLock, setManualLock] = useState(false);
+  const [cycleTick, setCycleTick] = useState(0);
   const [reducedMotion, setReducedMotion] = useState(false);
 
   const tabRefs = useRef<Record<PreviewTab, HTMLButtonElement | null>>({
@@ -107,8 +108,10 @@ export function LandingPage() {
     return () => window.removeEventListener("resize", syncPill);
   }, [syncPill]);
 
-  const isAutoPlaying = !isPaused && !manualLock && !reducedMotion;
+  const isAutoPlaying = !isPaused && !reducedMotion;
 
+  // Reset the interval whenever a manual click increments cycleTick (keeps auto-cycle alive!)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cycleTick intentionally restarts the interval timer
   useEffect(() => {
     if (!isAutoPlaying) return;
     const timer = window.setInterval(() => {
@@ -118,11 +121,11 @@ export function LandingPage() {
       });
     }, AUTO_CYCLE_MS);
     return () => window.clearInterval(timer);
-  }, [isAutoPlaying]);
+  }, [isAutoPlaying, cycleTick]);
 
   const handleManualSelect = (tab: PreviewTab) => {
-    setManualLock(true);
     setActiveTab(tab);
+    setCycleTick((t) => t + 1);
   };
 
   return (
@@ -175,17 +178,23 @@ export function LandingPage() {
       </header>
 
       <main>
-        {/* Hero */}
+        {/* Hero with quiet editorial entrance */}
         <section className="mx-auto max-w-[920px] px-4 pt-16 pb-12 text-center sm:px-6 sm:pt-24 sm:pb-16">
-          <h1 className="mx-auto max-w-[16ch] font-sans text-4xl font-semibold leading-[1.04] tracking-[-0.035em] text-ink sm:text-6xl">
+          <h1 className="animate-hero-rise mx-auto max-w-[16ch] font-sans text-4xl font-semibold leading-[1.04] tracking-[-0.035em] text-ink sm:text-6xl">
             Sift raw CSVs. See the real shape.
           </h1>
-          <p className="mx-auto mt-5 max-w-[54ch] text-base leading-relaxed text-ink-2 sm:text-lg">
+          <p
+            style={{ animationDelay: "80ms" }}
+            className="animate-hero-rise mx-auto mt-5 max-w-[54ch] text-base leading-relaxed text-ink-2 sm:text-lg"
+          >
             Ayak inspects messy spreadsheets, previews every cleaning step, and
             explains every calculation — in memory, without accounts.
           </p>
 
-          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+          <div
+            style={{ animationDelay: "150ms" }}
+            className="animate-hero-rise mt-8 flex flex-wrap items-center justify-center gap-3"
+          >
             <Link
               href="/app"
               className="rounded-full bg-ink px-6 py-2.5 text-sm font-medium text-paper transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -208,7 +217,8 @@ export function LandingPage() {
           onMouseLeave={() => setIsPaused(false)}
           onFocusCapture={() => setIsPaused(true)}
           onBlurCapture={() => setIsPaused(false)}
-          className="mx-auto max-w-[1080px] px-4 pb-20 sm:px-6 sm:pb-28"
+          style={{ animationDelay: "220ms" }}
+          className="animate-hero-rise mx-auto max-w-[1080px] px-4 pb-20 sm:px-6 sm:pb-28"
         >
           <div className="rounded-[18px] border border-rule bg-gradient-to-b from-surface via-paper to-surface p-3 shadow-sm sm:p-6">
             <div className="overflow-hidden rounded-[12px] border border-rule bg-surface shadow-sm">
@@ -269,7 +279,7 @@ export function LandingPage() {
               <div className="h-[2px] w-full bg-rule/30">
                 {isAutoPlaying ? (
                   <div
-                    key={activeTab}
+                    key={`${activeTab}-${cycleTick}`}
                     className="animate-progress-sweep h-full w-full bg-accent/70"
                   />
                 ) : null}
@@ -594,7 +604,7 @@ export function LandingPage() {
           className="border-t border-rule bg-surface/50 py-20 sm:py-24"
         >
           <div className="mx-auto max-w-[1080px] px-4 sm:px-6">
-            <div className="max-w-[54ch]">
+            <Reveal className="max-w-[54ch]">
               <h2 className="font-sans text-2xl font-semibold tracking-[-0.025em] text-ink sm:text-3xl">
                 Built for messy exports, not textbook demos.
               </h2>
@@ -603,12 +613,13 @@ export function LandingPage() {
                 mixed currencies, and trailing footnotes. Ayak handles them
                 deterministically in Python.
               </p>
-            </div>
+            </Reveal>
 
             <div className="mt-12 grid gap-8 md:grid-cols-3">
-              {WORKFLOW_PILLARS.map((item) => (
-                <div
+              {WORKFLOW_PILLARS.map((item, idx) => (
+                <Reveal
                   key={item.step}
+                  delayMs={idx * 75}
                   className="space-y-2.5 border-t border-rule pt-5"
                 >
                   <div className="num text-xs text-ink-2">{item.step}</div>
@@ -618,7 +629,7 @@ export function LandingPage() {
                   <p className="text-sm leading-relaxed text-ink-2">
                     {item.body}
                   </p>
-                </div>
+                </Reveal>
               ))}
             </div>
           </div>
@@ -630,7 +641,7 @@ export function LandingPage() {
           className="border-t border-rule py-20 sm:py-24"
         >
           <div className="mx-auto max-w-[1080px] px-4 sm:px-6">
-            <div className="max-w-[56ch]">
+            <Reveal className="max-w-[56ch]">
               <h2 className="font-sans text-2xl font-semibold tracking-[-0.025em] text-ink sm:text-3xl">
                 What Ayak refuses to fake.
               </h2>
@@ -638,12 +649,13 @@ export function LandingPage() {
                 Every rule is tested against real transaction structures so
                 noisy charts and misleading summaries never slip through.
               </p>
-            </div>
+            </Reveal>
 
             <div className="mt-10 divide-y divide-rule border-y border-rule">
-              {GUARDRAILS.map((row) => (
-                <div
+              {GUARDRAILS.map((row, idx) => (
+                <Reveal
                   key={row.pitfall}
+                  delayMs={idx * 55}
                   className="grid gap-3 py-5 sm:grid-cols-[260px_1fr] sm:gap-8"
                 >
                   <div className="text-sm font-medium text-ink">
@@ -652,7 +664,7 @@ export function LandingPage() {
                   <div className="text-sm leading-relaxed text-ink-2">
                     {row.ayak}
                   </div>
-                </div>
+                </Reveal>
               ))}
             </div>
           </div>
@@ -665,7 +677,7 @@ export function LandingPage() {
         >
           <div className="mx-auto max-w-[1080px] px-4 sm:px-6">
             <div className="grid gap-8 sm:grid-cols-3">
-              <div className="space-y-1">
+              <Reveal delayMs={0} className="space-y-1">
                 <div className="num text-2xl font-medium text-ink">0</div>
                 <div className="text-sm font-medium text-ink">
                   Accounts, cookies, or databases
@@ -674,8 +686,8 @@ export function LandingPage() {
                   Open the workspace and drop a CSV immediately. Nothing is
                   written to disk or tied to a profile.
                 </p>
-              </div>
-              <div className="space-y-1">
+              </Reveal>
+              <Reveal delayMs={75} className="space-y-1">
                 <div className="num text-2xl font-medium text-ink">30 min</div>
                 <div className="text-sm font-medium text-ink">
                   In-memory session expiry
@@ -684,8 +696,8 @@ export function LandingPage() {
                   Uploaded files live strictly in server memory and expire
                   automatically after 30 minutes of inactivity.
                 </p>
-              </div>
-              <div className="space-y-1">
+              </Reveal>
+              <Reveal delayMs={150} className="space-y-1">
                 <div className="num text-2xl font-medium text-ink">Off</div>
                 <div className="text-sm font-medium text-ink">
                   Optional AI mode by default
@@ -695,14 +707,14 @@ export function LandingPage() {
                   queries require explicit per-session consent and never send
                   raw rows.
                 </p>
-              </div>
+              </Reveal>
             </div>
           </div>
         </section>
 
         {/* Bottom CTA (Notion-style centered closer) */}
         <section className="border-t border-rule py-24 text-center sm:py-28">
-          <div className="mx-auto max-w-[720px] px-4 sm:px-6">
+          <Reveal className="mx-auto max-w-[720px] px-4 sm:px-6">
             <h2 className="font-sans text-3xl font-semibold tracking-[-0.03em] text-ink sm:text-5xl">
               Start with your messiest CSV.
             </h2>
@@ -720,7 +732,7 @@ export function LandingPage() {
                 Try sample data
               </Link>
             </div>
-          </div>
+          </Reveal>
         </section>
       </main>
 
